@@ -36,6 +36,9 @@ before submission; an independent `execution.guard` detects stale database resto
 
 ## Planning and delivery history
 
+Current proposal: [Reliability and maintainability improvement plan](reliability-improvement-plan.md)
+— prioritised review findings, implementation slices, and acceptance criteria.
+
 These records describe their original scope. Use the guides above for current
 behavior and [remaining work](single-queue-workflow.md#remaining-work).
 

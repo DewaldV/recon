@@ -3,6 +3,9 @@
 Candidates for making import, review, and execution faster. Core gaps are listed
 under [remaining work](single-queue-workflow.md#remaining-work).
 
+Prioritise the [reliability improvement plan](reliability-improvement-plan.md),
+especially transaction correlation and note recovery, before these convenience features.
+
 ## Candidates, in priority order
 
 1. Drag-and-drop CSV upload.
