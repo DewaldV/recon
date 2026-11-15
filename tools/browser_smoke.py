@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
+PASSWORD = "synthetic-browser-password"
 
 
 def call(method, path, data=None):
@@ -32,12 +33,21 @@ def call(method, path, data=None):
 
 
 def start_app(directory):
+    password_hash = Path(directory) / "password-hash"
+    if not password_hash.exists():
+        result = subprocess.run(
+            [str(ROOT / "target/debug/recon"), "--hash-password"],
+            input=PASSWORD, capture_output=True, text=True, check=True,
+        )
+        password_hash.write_text(result.stdout)
+        password_hash.chmod(0o600)
     process = subprocess.Popen(
-        [str(ROOT / "target/debug/recon"), "--data-dir", directory],
+        [str(ROOT / "target/debug/recon"), "--data-dir", directory,
+         "--password-hash-file", str(password_hash)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     for line in process.stdout:
-        if line.startswith("http://127.0.0.1:7310/start#"):
+        if line.startswith("http://127.0.0.1:7310/login"):
             return process, line.strip()
     process.wait(timeout=5)
     raise RuntimeError("Recon failed to start: " + process.stderr.read())
@@ -45,7 +55,7 @@ def start_app(directory):
 
 def stop(process):
     if process and process.poll() is None:
-        process.send_signal(signal.SIGINT)
+        process.send_signal(signal.SIGTERM)
         try:
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
@@ -103,6 +113,13 @@ def run():
             def navigate(url):
                 call("POST", prefix + "/url", {"url": url})
 
+            def sign_in(url):
+                navigate(url)
+                wait("return !!document.querySelector('input[name=password]')")
+                call("POST", prefix + "/element/" + find("input[name=password]") + "/value", {"text": PASSWORD})
+                click("button[type=submit]")
+                wait("return !!document.querySelector('input[type=file]')")
+
             def import_file():
                 field = find("input[type=file]")
                 path = str(ROOT / "tests/fixtures/virgin-first.csv")
@@ -111,7 +128,7 @@ def run():
                 wait("return document.body.textContent.includes('3 source records accounted for')")
 
             app, url = start_app(data)
-            navigate(url)
+            sign_in(url)
             wait("return !!document.querySelector('input[type=file]')")
             assert execute("return location.hash") == ""
             import_file()
@@ -145,8 +162,8 @@ def run():
             stop(app)
             app, url = start_app(data)
             navigate("http://127.0.0.1:7310/review")
-            assert execute("return document.body.textContent.includes('startup link')")
-            navigate(url)
+            assert execute("return !!document.querySelector('input[name=password]')")
+            sign_in(url)
             wait("return !!document.querySelector('input[type=file]')")
             import_file()
             navigate("http://127.0.0.1:7310/review")
@@ -194,7 +211,7 @@ def run():
             wait("return document.querySelector('#review-1').textContent.includes('Changed default')")
             stop(app)
             app, url = start_app(data)
-            navigate(url)
+            sign_in(url)
             wait("return !!document.querySelector('input[type=file]')")
             navigate("http://127.0.0.1:7310/review?view=complete")
             wait("return document.body.textContent.includes('2 distinct purchases')")
@@ -269,7 +286,7 @@ def run():
             # Never submit a token or invoke a financial endpoint in browser checks.
             stop(app)
             app, url = start_app(data)
-            navigate(url)
+            sign_in(url)
             wait("return !!document.querySelector('input[type=file]')")
             navigate("http://127.0.0.1:7310/run")
             assert execute("return document.body.textContent.includes('£12.34')")
@@ -287,13 +304,18 @@ def run():
                     VALUES(1,1,2,'personal','acc_smoke_personal','pot_smoke_personal',1234,'Synthetic pending note','Synthetic shop','synthetic','{}','synthetic_key')""")
                 db.execute("INSERT INTO operation_events(operation_id,deposit,note,message) VALUES(1,'confirmed','pending','Synthetic legacy deposit')")
             app, url = start_app(data)
-            navigate(url)
+            sign_in(url)
             wait("return !!document.querySelector('input[type=file]')")
             navigate("http://127.0.0.1:7310/runs/1")
             assert execute("return document.body.textContent.includes('Resume recon') && document.body.textContent.includes('Synthetic pending note')")
             assert execute("return document.querySelectorAll('input[name=token]').length === 1 && !document.querySelector('input[name=transaction]') && !document.querySelector('input[name=confirmed]')")
             assert execute("return document.querySelector('form[action=\"/runs/1/resume\"] input[name=csrf]').value.length > 0")
-            print("Browser smoke passed: import, draft/focus preservation, merchant review, account rules, bulk and individual staging, external handling, source dispositions, run preview, restart, and token-only automatic-note recovery UI.")
+            navigate("http://127.0.0.1:7310/logout")
+            click("button[type=submit]")
+            wait("return !!document.querySelector('input[name=password]')")
+            navigate("http://127.0.0.1:7310/review")
+            assert execute("return location.pathname === '/login'")
+            print("Browser smoke passed: password login/logout, SIGTERM/restart, import, draft/focus preservation, merchant review, account rules, staging, source dispositions, run preview, and token-only automatic-note recovery UI.")
         finally:
             if session:
                 try:

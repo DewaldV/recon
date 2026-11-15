@@ -249,7 +249,9 @@ fn launch(state: AppState, bank: Monzo, id: i64, permit: tokio::sync::OwnedSemap
     }
     tokio::spawn(async move {
         let _permit = permit;
-        if let Err(e) = execution::execute(state.0.store.clone(), &bank, id).await
+        if let Err(e) =
+            execution::execute_until_shutdown(state.0.store.clone(), &bank, id, &state.0.stopping)
+                .await
             && let Ok(mut message) = state.0.execution_message.lock()
         {
             *message = e.to_string();

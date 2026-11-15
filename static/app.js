@@ -27,7 +27,7 @@ document.addEventListener("htmx:responseError", event => {
   if (!banner) return;
   banner.textContent = event.detail.xhr.status === 409
     ? "This decision changed in another tab. Reload before editing again."
-    : new DOMParser().parseFromString(event.detail.xhr.responseText, "text/html").querySelector("#error-message")?.textContent || "Could not save this change. Reload and try again; if the app restarted, use its new startup link.";
+    : new DOMParser().parseFromString(event.detail.xhr.responseText, "text/html").querySelector("#error-message")?.textContent || "Could not save this change. Reload and sign in again if your session expired.";
   banner.hidden = false;
 });
 document.addEventListener("htmx:afterRequest", event => {

@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -329,13 +332,33 @@ pub async fn storage<T: Send + 'static>(
 
 /// The caller holds the single execution permit across this whole operation.
 pub async fn execute<B: Bank>(store: Arc<Mutex<Store>>, bank: &B, id: i64) -> Result<()> {
+    execute_until_shutdown(store, bank, id, &AtomicBool::new(false)).await
+}
+
+fn check_shutdown(stopping: &AtomicBool) -> Result<()> {
+    if stopping.load(Ordering::SeqCst) {
+        return Err(Error::Invalid(
+            "Recon is shutting down. Resume this run after restart.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Stop between remote operations, after persisting the result of any in-flight request.
+pub async fn execute_until_shutdown<B: Bank>(
+    store: Arc<Mutex<Store>>,
+    bank: &B,
+    id: i64,
+    stopping: &AtomicBool,
+) -> Result<()> {
+    check_shutdown(stopping)?;
     let run = storage(store.clone(), move |s| {
         s.verify_execution_guard()?;
         s.run(id)
     })
     .await?;
     // Finish any notes from an interrupted or older deposits-only run first.
-    complete_pending_notes(store.clone(), bank, id).await?;
+    complete_pending_notes(store.clone(), bank, id, stopping).await?;
     let mut totals: BTreeMap<String, (Destination, i64)> = BTreeMap::new();
     for op in run.operations.iter().filter(|o| o.deposit != "confirmed") {
         let total = totals
@@ -350,6 +373,7 @@ pub async fn execute<B: Bank>(store: Arc<Mutex<Store>>, bank: &B, id: i64) -> Re
                 .ok_or_else(|| Error::Invalid("Run total overflow.".into()))?;
         }
     }
+    check_shutdown(stopping)?;
     if !totals.is_empty()
         && let Err(error) = bank
             .preflight(&totals.into_values().collect::<Vec<_>>())
@@ -368,6 +392,7 @@ pub async fn execute<B: Bank>(store: Arc<Mutex<Store>>, bank: &B, id: i64) -> Re
     }
     for op in run.operations.iter().filter(|o| o.deposit != "confirmed") {
         let op_id = op.id;
+        check_shutdown(stopping)?;
         let purchase = op.purchase_id;
         storage(store.clone(),move|s| {
             if s.db.query_row("SELECT EXISTS(SELECT 1 FROM source_observations o WHERE purchase_id=?1 AND disposition='conflict' AND NOT EXISTS(SELECT 1 FROM exception_decisions e WHERE e.observation_id=o.id))",[purchase],|r|r.get::<_,bool>(0))? {
@@ -398,7 +423,7 @@ pub async fn execute<B: Bank>(store: Arc<Mutex<Store>>, bank: &B, id: i64) -> Re
                     .await?;
                 }
                 // Complete the note before moving on to another deposit.
-                complete_pending_notes(store.clone(), bank, id).await?;
+                complete_pending_notes(store.clone(), bank, id, stopping).await?;
             }
             Err(error) => {
                 let status = if matches!(error, BankFailure::Uncertain)
@@ -470,7 +495,9 @@ async fn complete_pending_notes<B: Bank>(
     store: Arc<Mutex<Store>>,
     bank: &B,
     run_id: i64,
+    stopping: &AtomicBool,
 ) -> Result<()> {
+    check_shutdown(stopping)?;
     let (pending, used) = storage(store.clone(), move |s| {
         s.verify_execution_guard()?;
         let pending: Vec<_> = s
@@ -495,6 +522,7 @@ async fn complete_pending_notes<B: Bank>(
         .cloned()
         .collect();
     if !unmatched.is_empty() {
+        check_shutdown(stopping)?;
         let mappings = match bank.find_transactions(&unmatched, &used).await {
             Ok(mappings) => mappings,
             Err(error) => return note_failure(store, unmatched[0].id, error).await,
@@ -521,6 +549,7 @@ async fn complete_pending_notes<B: Bank>(
         .iter()
         .filter(|o| o.deposit == "confirmed" && o.note_status != "complete")
     {
+        check_shutdown(stopping)?;
         if let Err(error) = bank.annotate(op, &op.mapped_transaction).await {
             return note_failure(store, op.id, error).await;
         }

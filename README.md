@@ -25,6 +25,13 @@ repository and cloud-sync folders.
 Follow the [workflow guide](docs/single-queue-workflow.md) to import, review,
 configure destinations, and run or resume a reconciliation.
 
+## Hosting
+
+Recon provides a [Nix flake and NixOS module](docs/hosting.md) for a systemd
+service behind Caddy HTTPS. Hosted access uses a simple password login, configured
+through a runtime Argon2id hash file. Build with `nix build`; import
+`recon.nixosModules.default` and configure `services.recon` on the host.
+
 ## Development
 
 ```sh

@@ -151,6 +151,23 @@ Store versioned Personal/Joint account and pot IDs locally. Changes invalidate r
 previews while preserving purchase staging; existing runs retain recorded destinations.
 Each execution attempt still requires a temporary token. Migration 0010.
 
+### D033 — NixOS hosting and password login (agreed, 2026-11-15)
+
+Refines D002/D018: support the same single-process SQLite application as a NixOS
+service behind Caddy HTTPS. Export a locked Nix flake package and reusable module.
+Use an explicit external origin for Host/Origin validation and Secure cookies;
+forwarded headers do not establish trust. Keep the backend on loopback.
+
+Hosted access uses a shared password verified against a runtime Argon2id hash
+file, supplied through systemd credentials. There is no startup URL token in
+hosted mode. Individual browser sessions expire after 12 hours or restart and
+can be revoked by signing out. Direct local development retains startup links.
+Temporary Monzo credentials and persisted execution identities are unchanged.
+
+SIGTERM/SIGINT stop new work and drain in-flight bank requests to recorded recovery
+points before process exit. State and the latest execution guard move together;
+NixOS generation rollback does not imply database rollback. See [hosting](hosting.md).
+
 ## Remaining open decisions
 
 - Merchant pattern/rule language and historical suggestion thresholds.

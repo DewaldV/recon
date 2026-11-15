@@ -2,7 +2,8 @@
 
 ## Import and review
 
-1. Start Recon and open its private startup link. Upload the original Virgin CSV.
+1. Open Recon and sign in with your password when hosted, or start the local app
+   and open its private startup link. Upload the original Virgin CSV.
    Overlaps preserve decisions and provenance; identical files are reused, with
    unresolved malformed rows retried under the current repair policy.
 2. **Review** opens on **Needs review**. Top totals cover the whole queue,

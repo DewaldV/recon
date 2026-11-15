@@ -4,6 +4,7 @@
 
 - [Workflow](single-queue-workflow.md): import, review, staging, execution, and migration.
 - [Development](development.md): commands, runtime protections, and backup/restore.
+- [Hosting](hosting.md): NixOS module, Caddy HTTPS, password login and deployment.
 - [Decisions](decisions.md): rationale and superseded choices.
 - [Schema](phase-1/schema.md): migrations and storage invariants.
 
@@ -24,6 +25,7 @@ to domain modules; SQLite and parsing work use a bounded blocking worker.
 | `src/settings.rs` | Persistent Personal/Joint account and pot destinations. |
 | `src/execution.rs`, `src/monzo/`, `src/monzo.rs` | Immutable runs, deposits, notes, and recovery. |
 | `src/web/`, `src/web.rs`, `templates/`, `static/` | Local HTTP interface and assets. |
+| `src/web/auth.rs`, `flake.nix`, `nix/` | Password sessions, proxy origin configuration, packaging and service module. |
 
 Purchases are identified by source account and Virgin reference, with canonical
 field checks on overlap. Original CSVs and observations are retained. Money uses

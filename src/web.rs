@@ -1,4 +1,10 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 
 use askama::Template;
 use axum::{
@@ -18,8 +24,10 @@ use crate::{
     importer::MAX_UPLOAD,
     storage::{ImportSummary, Store},
 };
+mod auth;
 mod settings;
 mod workflow;
+pub use auth::{WebConfig, hash_password};
 
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
@@ -28,7 +36,11 @@ struct Inner {
     store: Arc<Mutex<Store>>,
     worker: Arc<Semaphore>,
     bootstrap: String,
-    session: String,
+    config: WebConfig,
+    sessions: Mutex<auth::Sessions>,
+    login_worker: Arc<Semaphore>,
+    next_login: Mutex<Instant>,
+    stopping: AtomicBool,
     csrf: String,
     execution: Arc<Semaphore>,
     execution_message: Mutex<String>,
@@ -36,11 +48,19 @@ struct Inner {
 
 impl AppState {
     pub fn new(store: Store) -> Result<Self> {
+        Self::with_config(store, WebConfig::new("http://127.0.0.1:7310", None)?)
+    }
+
+    pub fn with_config(store: Store, config: WebConfig) -> Result<Self> {
         Ok(Self(Arc::new(Inner {
             store: Arc::new(Mutex::new(store)),
             worker: Arc::new(Semaphore::new(1)),
             bootstrap: crate::config::random_secret()?,
-            session: crate::config::random_secret()?,
+            config,
+            sessions: Mutex::new(auth::Sessions::new()),
+            login_worker: Arc::new(Semaphore::new(1)),
+            next_login: Mutex::new(Instant::now()),
+            stopping: AtomicBool::new(false),
             csrf: crate::config::random_secret()?,
             execution: Arc::new(Semaphore::new(1)),
             execution_message: Mutex::new(String::new()),
@@ -49,7 +69,20 @@ impl AppState {
 
     /// Deliberately explicit: only main prints this capability, never request logs.
     pub fn startup_url(&self) -> String {
-        format!("http://127.0.0.1:7310/start#{}", self.0.bootstrap)
+        if self.0.config.password_hash.is_some() {
+            format!("{}/login", self.0.config.origin)
+        } else {
+            format!("{}/start#{}", self.0.config.origin, self.0.bootstrap)
+        }
+    }
+
+    pub fn begin_shutdown(&self) {
+        self.0.stopping.store(true, Ordering::SeqCst);
+    }
+
+    /// Called after draining HTTP requests, including requests still in preflight.
+    pub async fn finish_shutdown(&self) {
+        let _permit = self.0.execution.acquire().await;
     }
 
     fn check_csrf(&self, token: &str) -> Result<()> {
@@ -62,6 +95,11 @@ impl AppState {
     }
 
     fn execution_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        if self.0.stopping.load(Ordering::SeqCst) {
+            return Err(Error::Invalid(
+                "Recon is shutting down. Resume after restart.".into(),
+            ));
+        }
         self.0
             .execution
             .clone()
@@ -99,6 +137,13 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/start", get(start))
         .route("/session", post(session))
+        .route(
+            "/login",
+            get(auth::login_page)
+                .post(auth::login)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route("/logout", get(auth::logout_page).post(auth::logout))
         .route("/health", get(|| async { "ok" }))
         .route(
             "/assets/htmx.min.js",
@@ -153,31 +198,49 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
         request.uri().path(),
         "/start"
             | "/session"
+            | "/login"
             | "/health"
             | "/assets/htmx.min.js"
             | "/assets/app.js"
             | "/assets/app.css"
     );
-    let authorized = headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|cookie| {
-            cookie.split(';').any(|pair| {
-                pair.trim()
-                    .strip_prefix("recon_session=")
-                    .is_some_and(|value| equal(value, &state.0.session))
-            })
-        });
-    let mut response = if host != Some("127.0.0.1:7310")
-        || (mutation && origin != Some("http://127.0.0.1:7310"))
+    let authorized = auth::cookie_token(headers).is_some_and(|token| {
+        state
+            .0
+            .sessions
+            .lock()
+            .is_ok_and(|sessions| sessions.contains(token))
+    });
+    let mut response = if host != Some(state.0.config.authority.as_str())
+        || (mutation && origin != Some(state.0.config.origin.as_str()))
     {
-        (StatusCode::FORBIDDEN, "Invalid local Host or Origin.").into_response()
+        (StatusCode::FORBIDDEN, "Invalid Host or Origin.").into_response()
+    } else if state.0.stopping.load(Ordering::SeqCst) {
+        (StatusCode::SERVICE_UNAVAILABLE, "Recon is shutting down.").into_response()
     } else if !public && !authorized {
-        (
-            StatusCode::UNAUTHORIZED,
-            "Open the startup link printed by Recon to sign in.",
-        )
-            .into_response()
+        if state.0.config.password_hash.is_some() && !mutation {
+            // Browsers consume 3xx headers before HTMX can see them. Use an
+            // explicit full-page redirect for fragment requests after expiry.
+            let mut response = if is_htmx(headers) {
+                StatusCode::OK.into_response()
+            } else {
+                Redirect::to("/login").into_response()
+            };
+            response
+                .headers_mut()
+                .insert("hx-redirect", HeaderValue::from_static("/login"));
+            response
+        } else {
+            (
+                StatusCode::UNAUTHORIZED,
+                if state.0.config.password_hash.is_some() {
+                    "Sign in to Recon before continuing."
+                } else {
+                    "Open the startup link printed by Recon to sign in."
+                },
+            )
+                .into_response()
+        }
     } else {
         next.run(request).await
     };
@@ -205,8 +268,11 @@ fn asset(kind: &'static str, text: &'static str) -> Response {
 #[template(path = "start.html")]
 struct Start;
 
-async fn start() -> Result<Html<String>> {
-    render(Start)
+async fn start(State(state): State<AppState>) -> Result<Response> {
+    if state.0.config.password_hash.is_some() {
+        return Ok(Redirect::to("/login").into_response());
+    }
+    Ok(render(Start)?.into_response())
 }
 
 #[derive(Deserialize)]
@@ -215,6 +281,9 @@ struct SessionForm {
 }
 
 async fn session(State(state): State<AppState>, Form(form): Form<SessionForm>) -> Response {
+    if state.0.config.password_hash.is_some() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if !equal(&form.token, &state.0.bootstrap) {
         return (
             StatusCode::FORBIDDEN,
@@ -222,16 +291,7 @@ async fn session(State(state): State<AppState>, Form(form): Form<SessionForm>) -
         )
             .into_response();
     }
-    let mut response = StatusCode::NO_CONTENT.into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&format!(
-            "recon_session={}; HttpOnly; SameSite=Strict; Path=/",
-            state.0.session
-        ))
-        .unwrap(),
-    );
-    response
+    auth::signed_in(&state, StatusCode::NO_CONTENT.into_response()).into_response()
 }
 
 #[derive(Template)]

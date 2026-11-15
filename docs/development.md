@@ -19,7 +19,8 @@ The script uses a temporary database and cleans up its processes.
 
 Tests use synthetic data and mocked Monzo responses. Rust coverage includes
 identity, rules/staging, atomic edits, historical imports, immutable runs, retries,
-note matching, restore rejection, and HTTP protections. Firefox covers imports,
+note matching, restore rejection, hosted authentication, shutdown recovery, and
+HTTP protections. Firefox covers password login/logout, SIGTERM/restart, imports,
 merchant/rule approval, draft/focus preservation, staging, configuration, source
 dispositions, run preview, restart, and the token-only note-recovery form.
 
@@ -29,11 +30,15 @@ The report covers Rust tests; browser/JavaScript and branch coverage are not inc
 
 ## Runtime protections
 
+For the hosted password-login service, HTTPS proxy configuration and NixOS checks,
+see [hosting](hosting.md). The startup-link behavior below is the default direct
+local mode; hosted mode uses a persistent password and the configured external origin.
+
 - Bind `127.0.0.1:7310`. Each start generates a private URL whose fragment is
   exchanged for an in-memory session and removed from browser history.
 - Data routes require an HttpOnly, SameSite=Strict, host-only cookie. Requests
   validate the exact Host; mutations also require Origin and CSRF validation.
-  Session bootstrap uses the startup token. Sessions rotate on restart.
+  Session bootstrap uses the startup token. Sessions expire after 12 hours or on restart.
 - Askama escapes imported text. Assets are local; CSP restricts scripts/styles
   to same-origin files. HTMX evaluation, script execution, and history caching
   are disabled. Responses use `no-store`, framing/MIME protections, and

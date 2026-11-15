@@ -6,7 +6,10 @@ use recon::{
 use rusqlite::Connection;
 use std::{
     collections::{BTreeSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Default)]
@@ -22,6 +25,7 @@ struct MockBank {
     returned_transaction: bool,
     events: Mutex<Vec<(&'static str, i64)>>,
     lookups: Mutex<usize>,
+    shutdown_on_deposit: Option<Arc<AtomicBool>>,
 }
 impl Bank for MockBank {
     async fn preflight(
@@ -39,6 +43,9 @@ impl Bank for MockBank {
         }
     }
     async fn deposit(&self, op: &Operation) -> std::result::Result<Option<String>, BankFailure> {
+        if let Some(stopping) = &self.shutdown_on_deposit {
+            stopping.store(true, Ordering::SeqCst);
+        }
         self.events.lock().unwrap().push(("deposit", op.id));
         self.attempts
             .lock()
@@ -138,6 +145,43 @@ fn targets() -> Vec<Destination> {
         account_id: "acc_synthetic".into(),
         pot_id: "pot_synthetic".into(),
     }]
+}
+
+#[tokio::test]
+async fn shutdown_records_in_flight_deposit_and_resumes_without_repeating_it() {
+    let (directory, mut store) = setup();
+    let id = store
+        .prepare_run(store.review_revision().unwrap(), &targets())
+        .unwrap();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let bank = MockBank {
+        shutdown_on_deposit: Some(stopping.clone()),
+        returned_transaction: true,
+        ..Default::default()
+    };
+    let store = Arc::new(Mutex::new(store));
+    assert!(
+        execution::execute_until_shutdown(store.clone(), &bank, id, &stopping)
+            .await
+            .is_err()
+    );
+    let run = store.lock().unwrap().run(id).unwrap();
+    assert_eq!(run.operations[0].deposit, "confirmed");
+    assert_eq!(run.operations[0].note_status, "pending");
+    assert!(!run.operations[0].mapped_transaction.is_empty());
+    assert_ne!(run.operations[1].deposit, "confirmed");
+    assert_eq!(bank.attempts.lock().unwrap().len(), 1);
+    assert_eq!(bank.notes.lock().unwrap().len(), 0);
+    store.lock().unwrap().verify_execution_guard().unwrap();
+    drop(store);
+    let store = Arc::new(Mutex::new(Store::open(directory.path()).unwrap()));
+    let resumed = MockBank::default();
+    execution::execute(store.clone(), &resumed, id)
+        .await
+        .unwrap();
+    assert_eq!(resumed.attempts.lock().unwrap().len(), 1);
+    assert_eq!(resumed.attempts.lock().unwrap()[0].0, run.operations[1].id);
+    assert_eq!(store.lock().unwrap().run(id).unwrap().status, "complete");
 }
 
 #[tokio::test]
