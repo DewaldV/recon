@@ -93,6 +93,14 @@ def run():
             def execute(script):
                 return call("POST", prefix + "/execute/sync", {"script": script, "args": []})
 
+            def execute_async(script):
+                result = call("POST", prefix + "/execute/async", {
+                    "script": "const done = arguments[0]; (async () => {" + script + "})().then(value => done({value}), error => done({error: String(error)}));",
+                    "args": [],
+                })
+                assert "error" not in result, result
+                return result.get("value")
+
             def wait(script):
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:
@@ -128,10 +136,74 @@ def run():
                 wait("return document.body.textContent.includes('3 source records accounted for')")
 
             app, url = start_app(data)
-            sign_in(url)
-            wait("return !!document.querySelector('input[type=file]')")
-            assert execute("return location.hash") == ""
-            import_file()
+            navigate(url)
+            wait("return !!navigator.serviceWorker.controller")
+
+            def share_files(files_js):
+                # Exercise the real service-worker navigation POST, as Android's
+                # share target does, including multipart parsing and redirect.
+                previous_url = execute("return location.href")
+                execute("const form = document.createElement('form'); form.method = 'POST'; form.action = '/share-target'; form.enctype = 'multipart/form-data'; const field = document.createElement('input'); field.type = 'file'; field.name = 'file'; field.multiple = true; const transfer = new DataTransfer(); for (const file of " + files_js + ") transfer.items.add(file); field.files = transfer.files; form.append(field); document.body.append(form); form.submit(); return true")
+                wait("return location.href !== " + json.dumps(previous_url) + " && location.pathname === '/share' && !!document.querySelector('#share-status') && !document.querySelector('#share-status').textContent.includes('Opening')")
+
+            source = (ROOT / "tests/fixtures/virgin-first.csv").read_text()
+            share_files("[new File([" + json.dumps(source) + "], 'transaction.csv', {type:'application/octet-stream'})]")
+            wait("return !document.querySelector('#share-login').hidden")
+            shared_url = execute("return location.href")
+            assert execute("return document.querySelector('#share-filename').textContent") == "transaction.csv"
+            call("POST", prefix + "/refresh", {})
+            wait("return !document.querySelector('#share-login').hidden")
+            click("#share-login")
+            call("POST", prefix + "/element/" + find("input[name=password]") + "/value", {"text": PASSWORD})
+            click("button[type=submit]")
+            wait("return !!document.querySelector('#share-import') && !document.querySelector('#share-import').disabled")
+            assert execute("return location.href") == shared_url
+            # Session expires while the file-ready page is open; retain the file
+            # through a fresh login and use the restarted server's CSRF token.
+            stop(app)
+            app, url = start_app(data)
+            click("#share-import")
+            wait("return !document.querySelector('#share-login').hidden")
+            click("#share-login")
+            call("POST", prefix + "/element/" + find("input[name=password]") + "/value", {"text": PASSWORD})
+            click("button[type=submit]")
+            wait("return !!document.querySelector('#share-import') && !document.querySelector('#share-import').disabled")
+            click("#share-import")
+            wait("return document.body.textContent.includes('3 source records accounted for')")
+            navigate("http://127.0.0.1:7310/share")
+            wait("return document.querySelector('#share-status').textContent.includes('No shared files')")
+            assert execute_async("return (await ReconShares.list()).length") == 0
+            # Failed validation keeps bytes available for retry/discard, and names
+            # are rendered as text rather than markup.
+            share_files("[new File(['not a Virgin CSV'], '<img src=x onerror=alert(1)>.csv', {type:'text/plain'})]")
+            wait("return !document.querySelector('#share-import').disabled")
+            assert execute("return document.querySelector('#share-filename img') === null")
+            click("#share-import")
+            wait("return document.querySelector('#share-status').textContent.includes('14 original Virgin export columns')")
+            assert execute_async("return (await ReconShares.list()).length") == 1
+            # Another share is independent, including after reload.
+            share_files("[new File(['second'], 'second.csv', {type:'text/csv'})]")
+            wait("return document.querySelector('#share-filename').textContent === 'second.csv'")
+            assert execute_async("return (await ReconShares.list()).length") == 2
+            click("#share-discard")
+            wait("return document.querySelector('#share-status').textContent.includes('Choose a shared file')")
+            click("#share-list a")
+            wait("return !document.querySelector('#shared-file').hidden")
+            click("#share-discard")
+            wait("return document.querySelector('#share-status').textContent.includes('No shared files')")
+            share_files("[new File(['a'], 'a.csv'), new File(['b'], 'b.csv')]")
+            assert execute("return document.querySelector('#share-status').textContent.includes('one non-empty CSV')")
+            share_files("[new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'large.csv')]")
+            assert execute("return document.querySelector('#share-status').textContent.includes('10 MiB')")
+            assert execute_async("return (await ReconShares.list()).length") == 0
+            for _ in range(5):
+                execute_async("return ReconShares.add(new File(['pending'], 'pending.csv'))")
+            share_files("[new File(['sixth'], 'sixth.csv')]")
+            assert execute("return document.querySelector('#share-status').textContent.includes('Five files')")
+            assert execute_async("return (await ReconShares.list()).length") == 5
+            # Expired pending files are pruned on the next access.
+            execute_async("await new Promise((resolve, reject) => { const req = indexedDB.open('recon-shares', 1); req.onsuccess = () => { const db = req.result; const tx = db.transaction('files', 'readwrite'); const store = tx.objectStore('files'); const cursor = store.openCursor(); cursor.onsuccess = () => { const row = cursor.result; if (row) { row.update({...row.value, created: Date.now() - 86400001}); row.continue(); } }; tx.oncomplete = () => { db.close(); resolve(); }; tx.onabort = reject; }; }); return true;")
+            assert execute_async("return (await ReconShares.list()).length") == 0
             navigate("http://127.0.0.1:7310/review")
             wait("return !!document.querySelector('#review-1 select')")
             assert execute("return typeof htmx !== 'undefined' && !htmx.config.allowEval && !htmx.config.allowScriptTags")

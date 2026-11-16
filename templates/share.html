@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block scripts %}
+<script src="/assets/share-store.js" defer></script>
+<script src="/assets/share.js" defer></script>
+{% endblock %}
+{% block content %}
+<h1>Import shared CSV</h1>
+<p id="share-status" role="status">Opening your shared file…</p>
+<noscript><p>Enable JavaScript to receive shared files, or <a href="/">upload a CSV from storage</a>.</p></noscript>
+<section id="shared-file" class="panel" hidden>
+  <h2 id="share-filename"></h2>
+  <p id="share-size"></p>
+  <p>The file stays on this device through sign-in. It is sent to Recon when you tap Import CSV.</p>
+  <a id="share-login" class="button" hidden>Sign in to import</a>
+  <button id="share-import" type="button" disabled>Import CSV</button>
+  <button id="share-discard" class="secondary" type="button">Discard file</button>
+</section>
+<section id="pending-shares" hidden><h2>Pending shared files</h2><ul id="share-list"></ul></section>
+<p>Pending files expire after 24 hours and are removed when you next use sharing. Keep Tailscale connected to sign in and import.</p>
+<p><a href="/">Upload from storage instead</a></p>
+{% endblock %}

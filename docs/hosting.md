@@ -120,6 +120,39 @@ loopback-only startup-link workflow. `--listen` changes the loopback address/por
 the external URL defaults to that listener. For HTTPS hosting, supply both
 `--external-url` and `--password-hash-file`.
 
+## Android CSV sharing
+
+After deploying the app, open its usual HTTPS URL in **Chrome on Android** with
+Tailscale connected. On the Import page, expand **Share directly from Android**
+and wait for “Sharing is ready”. Use Chrome's **Install app** menu entry (on some
+versions, **Add to home screen → Install**). Install the app rather than creating
+a plain shortcut. Recon should then appear in Android's share chooser for CSVs.
+
+In Virgin, export the transactions, choose **Share → Recon**, sign in with Proton
+Pass if prompted, and tap **Import CSV**. The existing import/review workflow
+continues. HTTPS and access to the same server hostname are required; keep
+Tailscale connected. Nothing needs to be exposed outside your tailnet.
+
+The installed service worker receives the file into this browser's IndexedDB
+before opening Recon. It survives navigation, login and server restarts. Files
+are sent to the backend only on **Import CSV**, using the ordinary authenticated,
+CSRF-protected upload. The app does not cache authenticated pages or API responses.
+Pending files are deleted after a successful import or **Discard file**. Up to
+five files of 10 MiB each can wait; files older than 24 hours are removed on the
+next sharing-page/storage access. Browser data clearing or storage eviction can
+also remove them. Open **Import → Share directly from Android → Open pending
+shared files** to recover an interrupted flow. This is not an offline app: if
+the landing page cannot load, reconnect and open the pending files page.
+
+The manifest accepts common CSV MIME types plus plain text and generic binary,
+since exporters may label the same CSV differently. Recon still validates the
+actual Virgin CSV format on import. If Recon does not appear, confirm it was
+installed in Chrome, look under the chooser's full app list, and try a CSV from
+Android's Files app. Reinstall the PWA if an old installation predates sharing
+support (import/discard pending files first). The final compatibility check must
+use a real Virgin export on the phone; desktop tests cannot emulate Android's
+share chooser or the exporter’s MIME labeling.
+
 ## State, restart and migration
 
 SIGINT and SIGTERM stop new requests and pause execution between bank operations.

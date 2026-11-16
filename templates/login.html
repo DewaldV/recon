@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in · Recon</title><link rel="stylesheet" href="/assets/app.css"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in · Recon</title><link rel="stylesheet" href="/assets/app.css"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#123b34"><script src="/assets/pwa.js" defer></script></head>
 <body><main><h1>Recon</h1><h2>Sign in</h2>
 {% if error != "" %}<p role="alert">{{ error }}</p>{% endif %}
 <form method="post" action="/login">
+{% if share != "" %}<p>Your shared CSV is saved on this device. Sign in to continue importing it.</p><input type="hidden" name="share" value="{{ share }}">{% endif %}
 <label>Password <input type="password" name="password" autocomplete="current-password" required autofocus maxlength="1024"></label>
 <button type="submit">Sign in</button>
 </form></main></body></html>

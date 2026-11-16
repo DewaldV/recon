@@ -26,6 +26,7 @@ use crate::{
 };
 mod auth;
 mod settings;
+mod share;
 mod workflow;
 pub use auth::{WebConfig, hash_password};
 
@@ -145,6 +146,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/logout", get(auth::logout_page).post(auth::logout))
         .route("/health", get(|| async { "ok" }))
+        .merge(share::routes())
         .route(
             "/assets/htmx.min.js",
             get(|| async { asset("text/javascript", include_str!("../static/htmx.min.js")) }),
@@ -203,6 +205,14 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
             | "/assets/htmx.min.js"
             | "/assets/app.js"
             | "/assets/app.css"
+            | "/manifest.webmanifest"
+            | "/sw.js"
+            | "/assets/pwa.js"
+            | "/assets/share-store.js"
+            | "/assets/share.js"
+            | "/assets/icon-192.png"
+            | "/assets/icon-512.png"
+            | "/share"
     );
     let authorized = auth::cookie_token(headers).is_some_and(|token| {
         state
@@ -218,7 +228,10 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
     } else if state.0.stopping.load(Ordering::SeqCst) {
         (StatusCode::SERVICE_UNAVAILABLE, "Recon is shutting down.").into_response()
     } else if !public && !authorized {
-        if state.0.config.password_hash.is_some() && !mutation {
+        if state.0.config.password_hash.is_some()
+            && !mutation
+            && request.uri().path() != "/share/session"
+        {
             // Browsers consume 3xx headers before HTMX can see them. Use an
             // explicit full-page redirect for fragment requests after expiry.
             let mut response = if is_htmx(headers) {
@@ -252,7 +265,7 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
         ("x-frame-options", "DENY"),
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+            "default-src 'none'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
         ),
     ] {
         headers.insert(name, HeaderValue::from_static(value));

@@ -284,3 +284,177 @@ fn hosted_configuration_rejects_insecure_or_ambiguous_origins_and_invalid_hashes
     assert!(WebConfig::new(ORIGIN, Some(&hash)).is_err());
     assert!(hash_password("short").is_err());
 }
+
+#[tokio::test]
+async fn installed_share_assets_are_public_but_import_credentials_are_private() {
+    let (_directory, _state, app) = fixture();
+    for (path, content_type) in [
+        ("/manifest.webmanifest", "application/manifest+json"),
+        ("/sw.js", "text/javascript"),
+        ("/assets/pwa.js", "text/javascript"),
+        ("/assets/share-store.js", "text/javascript"),
+        ("/assets/share.js", "text/javascript"),
+        ("/assets/icon-192.png", "image/png"),
+        ("/assets/icon-512.png", "image/png"),
+        ("/share", "text/html; charset=utf-8"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request("GET", path, "", ""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()["content-type"], content_type);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let csp = response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("worker-src 'self'") && csp.contains("manifest-src 'self'"));
+    }
+    let manifest: serde_json::Value = serde_json::from_str(
+        &text(
+            app.clone()
+                .oneshot(request("GET", "/manifest.webmanifest", "", ""))
+                .await
+                .unwrap(),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(manifest["share_target"]["method"], "POST");
+    assert_eq!(manifest["share_target"]["action"], "/share-target");
+    let response = app
+        .clone()
+        .oneshot(request("GET", "/share/session", "", ""))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(!text(response).await.contains("csrf"));
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/imports", "", ""))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let cookie = login(&app).await;
+    let response = app
+        .clone()
+        .oneshot(request("GET", "/share/session", "", &cookie))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let session: serde_json::Value = serde_json::from_str(&text(response).await).unwrap();
+    assert_eq!(session["csrf"].as_str().unwrap().len(), 64);
+    // Native share POSTs are never accepted by the backend, even with a session.
+    let mut req = request("POST", "/share-target", "", &cookie);
+    req.headers_mut().remove("origin");
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let mut req = request("GET", "/sw.js", "", "");
+    req.headers_mut()
+        .insert("host", "evil.example.org".parse().unwrap());
+    assert_eq!(
+        app.oneshot(req).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn login_returns_to_only_a_valid_pending_share() {
+    let (_directory, _state, app) = fixture();
+    let id = "0123456789abcdef0123456789abcdef";
+    let page = text(
+        app.clone()
+            .oneshot(request("GET", &format!("/login?share={id}"), "", ""))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(page.contains(&format!("name=\"share\" value=\"{id}\"")));
+    for invalid in [
+        "https://evil.example",
+        "/review",
+        "abc",
+        "0123456789ABCDEF0123456789ABCDEF",
+    ] {
+        let path = format!(
+            "/login?{}",
+            serde_urlencoded::to_string([("share", invalid)]).unwrap()
+        );
+        let page = text(
+            app.clone()
+                .oneshot(request("GET", &path, "", ""))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(!page.contains("name=\"share\""));
+    }
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/login",
+            &format!("password={PASSWORD}&share={id}"),
+            "",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()["location"], format!("/share?id={id}"));
+}
+
+#[tokio::test]
+async fn incorrect_password_and_throttling_keep_the_shared_file_return_path() {
+    let (_directory, _state, app) = fixture();
+    let id = "0123456789abcdef0123456789abcdef";
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/login",
+            &format!("password=wrong&share={id}"),
+            "",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        text(response)
+            .await
+            .contains(&format!("name=\"share\" value=\"{id}\""))
+    );
+    let response = app
+        .oneshot(request(
+            "POST",
+            "/login",
+            &format!("password={PASSWORD}&share={id}"),
+            "",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()["retry-after"], "1");
+    let page = text(response).await;
+    assert!(page.contains(&format!("name=\"share\" value=\"{id}\"")));
+    assert!(page.contains("type=\"password\""));
+}
+
+#[tokio::test]
+async fn login_post_cannot_redirect_to_an_external_share_path() {
+    let (_directory, _state, app) = fixture();
+    let response = app
+        .oneshot(request(
+            "POST",
+            "/login",
+            &format!("password={PASSWORD}&share=https%3A%2F%2Fevil.example"),
+            "",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()["location"], "/");
+}

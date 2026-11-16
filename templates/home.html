@@ -12,6 +12,12 @@
   <button type="submit">Import CSV</button>
 </form>
 </section>
+<details class="panel"><summary>Share directly from Android</summary>
+  <p>Open Recon in Chrome on your phone with Tailscale connected. In Chrome’s menu, choose <strong>Install app</strong> (or <strong>Add to home screen → Install</strong>). Then export your CSV in Virgin and choose <strong>Share → Recon</strong>.</p>
+  <p id="pwa-status" role="status">Preparing Android sharing…</p>
+  <p>Shared files stay on this device through sign-in until you import or discard them. Pending files expire after 24 hours and are removed when you next use sharing.</p>
+  <a href="/share">Open pending shared files</a>
+</details>
 <h2>Recent imports</h2>
 <ul>{% for (id, filename) in imports %}<li><a href="/imports/{{ id }}">{{ filename }}</a> <span class="muted">#{{ id }}</span></li>{% else %}<li>No imports yet.</li>{% endfor %}</ul>
 <details class="panel"><summary>One-time historical decisions</summary>

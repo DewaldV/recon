@@ -21,6 +21,8 @@ Tests use synthetic data and mocked Monzo responses. Rust coverage includes
 identity, rules/staging, atomic edits, historical imports, immutable runs, retries,
 note matching, restore rejection, hosted authentication, shutdown recovery, and
 HTTP protections. Firefox covers password login/logout, SIGTERM/restart, imports,
+service-worker share POSTs, pending-file retention through login/session expiry,
+share validation, discard, queue limits and expiry,
 merchant/rule approval, draft/focus preservation, staging, configuration, source
 dispositions, run preview, restart, and the token-only note-recovery form.
 
@@ -45,6 +47,13 @@ local mode; hosted mode uses a persistent password and the configured external o
   `Referrer-Policy: same-origin` ([D021](decisions.md#d021--browser-compatible-referrer-policy-implementation-default-2026-11-01)).
 - Uploads are limited to 10 MiB, with 64 KiB multipart overhead. Parsing/SQLite
   work is bounded; SQL is parameterized. Upload filenames are display metadata.
+- Android sharing uses an installable manifest and a root-scoped service worker.
+  Only share-target POSTs are intercepted; they store pending files in browser
+  IndexedDB, not on the server. The public `/share` shell contains no server data;
+  `/share/session` requires authentication and supplies the current CSRF token.
+  Login return paths accept only a 32-character lowercase hex share ID. See
+  [Android sharing](hosting.md#android-csv-sharing) for installation and retention.
+  Regenerate the app icons with `python3 tools/generate_icons.py`.
 - Errors omit SQL, raw financial rows, and remote response bodies. Monzo tokens
   remain in backend memory; the private startup URL is printed only at launch.
 

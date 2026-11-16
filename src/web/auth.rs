@@ -7,7 +7,7 @@ use std::{
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use askama::Template;
 use axum::{
-    extract::{Form, State},
+    extract::{Form, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
@@ -178,19 +178,48 @@ pub(super) fn signed_in(state: &AppState, mut response: Response) -> Result<Resp
 #[template(path = "login.html")]
 struct Login {
     error: &'static str,
+    share: String,
 }
 
-pub(super) async fn login_page(State(state): State<AppState>) -> Result<Response> {
+#[derive(Deserialize)]
+pub(super) struct LoginQuery {
+    share: Option<String>,
+}
+
+pub(super) async fn login_page(
+    State(state): State<AppState>,
+    Query(query): Query<LoginQuery>,
+) -> Result<Response> {
     if state.0.config.password_hash.is_none() {
         return Ok(Redirect::to("/start").into_response());
     }
-    Ok(render(Login { error: "" })?.into_response())
+    Ok(render(Login {
+        error: "",
+        share: query
+            .share
+            .filter(|id| super::share::valid_id(id))
+            .unwrap_or_default(),
+    })?
+    .into_response())
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LoginForm {
     password: String,
+    share: Option<String>,
+}
+
+fn retry_login(share: String) -> Result<Response> {
+    Ok((
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, "1")],
+        render(Login {
+            error: "Try signing in again shortly.",
+            share,
+        })?,
+    )
+        .into_response())
 }
 
 pub(super) async fn login(
@@ -198,28 +227,22 @@ pub(super) async fn login(
     Form(form): Form<LoginForm>,
 ) -> Result<Response> {
     let password = Zeroizing::new(form.password);
+    let share = form
+        .share
+        .filter(|id| super::share::valid_id(id))
+        .unwrap_or_default();
     let Some(hash) = state.0.config.password_hash.clone() else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     // One verifier at a time, at most one attempt per second across the service.
     // This also bounds Argon2 memory/CPU use without trusting client IP headers.
     let Ok(permit) = state.0.login_worker.clone().try_acquire_owned() else {
-        return Ok((
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, "1")],
-            "Try signing in again shortly.",
-        )
-            .into_response());
+        return retry_login(share);
     };
     {
         let mut next = state.0.next_login.lock().map_err(|_| Error::Worker)?;
         if Instant::now() < *next {
-            return Ok((
-                StatusCode::TOO_MANY_REQUESTS,
-                [(header::RETRY_AFTER, "1")],
-                "Try signing in again shortly.",
-            )
-                .into_response());
+            return retry_login(share);
         }
         *next = Instant::now() + Duration::from_secs(1);
     }
@@ -242,11 +265,17 @@ pub(super) async fn login(
             StatusCode::UNAUTHORIZED,
             render(Login {
                 error: "Incorrect password.",
+                share,
             })?,
         )
             .into_response());
     }
-    signed_in(&state, Redirect::to("/").into_response())
+    let destination = if share.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/share?id={share}")
+    };
+    signed_in(&state, Redirect::to(&destination).into_response())
 }
 
 #[derive(Deserialize)]

@@ -6,6 +6,10 @@
   <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true}'>
   <title>Recon · review</title>
   <link rel="stylesheet" href="/assets/app.css">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#123b34">
+  <script src="/assets/pwa.js" defer></script>
+  {% block scripts %}{% endblock %}
   <script src="/assets/htmx.min.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </head>
