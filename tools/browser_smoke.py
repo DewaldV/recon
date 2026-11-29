@@ -355,6 +355,27 @@ def run():
             navigate("http://127.0.0.1:7310/run")
             assert execute("return !!document.querySelector('input[name=token]') && document.body.textContent.includes('Confirm and run recon')")
             assert execute("return !document.querySelector('input[name=personal_account]') && !document.querySelector('input[name=joint_account]')")
+            # Recurring budgets: real forms, separate start days, spending drilldown,
+            # period navigation and a narrow Android-sized viewport.
+            navigate("http://127.0.0.1:7310/budgets/personal/edit")
+            execute("document.querySelector('[name=start_day]').value = '31'; document.querySelector('[name=\"amount:Shopping\"]').value = '10.00'; return true")
+            click("form button")
+            wait("return document.body.textContent.includes('Budget saved.')")
+            navigate("http://127.0.0.1:7310/budgets?account=personal&date=2026-10-01")
+            assert execute("return document.body.textContent.includes('2026-09-30 → 2026-10-30') && document.body.textContent.includes('Over budget')")
+            click(".budget-purchases summary")
+            assert execute("return !!document.querySelector('.budget-purchases a[href=\"/review/1/edit\"]')")
+            call("POST", prefix + "/window/rect", {"width": 390, "height": 844})
+            assert execute("return document.documentElement.scrollWidth <= window.innerWidth"), "Budget page should scroll tables, not the whole page"
+            navigate("http://127.0.0.1:7310/budgets/joint/edit")
+            execute("document.querySelector('[name=start_day]').value = '25'; document.querySelector('[name=\"amount:Shopping\"]').value = '200.00'; return true")
+            click("form button")
+            wait("return document.body.textContent.includes('Budget saved.')")
+            navigate("http://127.0.0.1:7310/budgets?account=joint&date=2026-02-28")
+            assert execute("return document.body.textContent.includes('2026-02-25 → 2026-03-24') && document.body.textContent.includes('£200.00')")
+            click("nav[aria-label='Period navigation'] a")
+            wait("return document.body.textContent.includes('2026-01-25 → 2026-02-24')")
+            call("POST", prefix + "/window/rect", {"width": 1280, "height": 900})
             # Never submit a token or invoke a financial endpoint in browser checks.
             stop(app)
             app, url = start_app(data)
@@ -364,6 +385,8 @@ def run():
             assert execute("return document.body.textContent.includes('£12.34')")
             navigate("http://127.0.0.1:7310/settings")
             assert execute("return document.querySelector('input[name=personal_account]').value === 'acc_smoke_personal' && document.querySelector('input[name=joint_pot]').value === 'pot_smoke_joint' && !document.querySelector('input[name=token]')")
+            navigate("http://127.0.0.1:7310/budgets/personal/edit")
+            assert execute("return document.querySelector('[name=start_day]').value === '31' && document.querySelector('[name=\"amount:Shopping\"]').value === '10.00'")
             navigate("http://127.0.0.1:7310/review?view=staged")
             wait("return document.body.textContent.includes('1 distinct purchases')")
             assert execute("return !document.querySelector('#review-1') && !!document.querySelector('#review-2')")
@@ -387,7 +410,7 @@ def run():
             wait("return !!document.querySelector('input[name=password]')")
             navigate("http://127.0.0.1:7310/review")
             assert execute("return location.pathname === '/login'")
-            print("Browser smoke passed: password login/logout, SIGTERM/restart, import, draft/focus preservation, merchant review, account rules, staging, source dispositions, run preview, and token-only automatic-note recovery UI.")
+            print("Browser smoke passed: password login/logout, SIGTERM/restart, import, draft/focus preservation, merchant review, account rules, budgets, staging, source dispositions, run preview, and token-only automatic-note recovery UI.")
         finally:
             if session:
                 try:

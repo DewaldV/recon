@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading"><h1>Configure {{ name }} budget</h1><a href="/budgets?account={{ budget.allocation }}">View spending</a></div>
+<nav aria-label="Budget configuration"><a href="/budgets/personal/edit"{% if budget.allocation == "personal" %} aria-current="page"{% endif %}>Personal</a><a href="/budgets/joint/edit"{% if budget.allocation == "joint" %} aria-current="page"{% endif %}>Joint</a></nav>
+<p>Set recurring monthly amounts in GBP. Personal and Joint have independent amounts and start days.</p>
+<form method="post" action="/budgets/{{ budget.allocation }}/edit" class="panel">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ budget.version }}">
+  <label>Monthly start day <input type="number" name="start_day" value="{{ budget.start_day }}" min="1" max="31" required aria-describedby="start-help"></label>
+  <p id="start-help" class="muted">Use 1 for calendar months, or choose your payday. If a month is shorter, its last day is used. Each period ends the day before the next start.</p>
+  <h2>Category amounts</h2>
+  <p id="amount-help">Leave an amount blank for no budget, or enter 0 for an explicit zero allowance. Categories are shared with purchase review; amounts belong to this budget.</p>
+  {% if categories.is_empty() %}<p class="notice">No categories yet. Add your first category below, then save to add more.</p>{% endif %}
+  <div class="budget-inputs">
+  {% for row in categories %}
+    <label>{{ row.category }} (£)<input name="amount:{{ row.category }}" value="{{ row.amount }}" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Not budgeted" aria-describedby="amount-help"></label>
+  {% endfor %}
+  </div>
+  <fieldset><legend>Add a category</legend>
+    <label>Category name <input name="new_category" maxlength="200" placeholder="e.g. Groceries"></label>
+    <label>Monthly amount (£) <input name="new_amount" type="number" min="0" step="0.01" inputmode="decimal"></label>
+  </fieldset>
+  <p class="muted">This is a recurring plan with no rollover. Changes apply to every period you view, including past periods.</p>
+  <button>Save {{ name }} budget</button>
+</form>
+{% endblock %}

@@ -14,7 +14,7 @@ use crate::{
     importer::{self, Purchase},
 };
 
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 11] = [
     include_str!("../migrations/0001_initial.sql"),
     include_str!("../migrations/0002_original_currency.sql"),
     include_str!("../migrations/0003_merchant_review.sql"),
@@ -25,6 +25,7 @@ const MIGRATIONS: [&str; 10] = [
     include_str!("../migrations/0008_recon_cutover.sql"),
     include_str!("../migrations/0009_import_repairs.sql"),
     include_str!("../migrations/0010_destination_settings.sql"),
+    include_str!("../migrations/0011_budgets.sql"),
 ];
 
 pub struct Store {

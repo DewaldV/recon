@@ -14,6 +14,195 @@ use tower::ServiceExt;
 const FIRST: &str = include_str!("fixtures/virgin-first.csv");
 
 #[tokio::test]
+async fn budgets_configure_both_accounts_render_period_spending_and_reject_stale_or_invalid_saves()
+{
+    let (_directory, app, cookie, csrf) = app().await;
+    upload(&app, &cookie, &csrf, FIRST).await;
+    let response = app
+        .clone()
+        .oneshot(request("GET", "/budgets", "", "", "text/html"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let html = text(
+        app.clone()
+            .oneshot(request(
+                "GET",
+                "/budgets?date=2026-10-01",
+                &cookie,
+                "",
+                "text/html",
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(html.contains("Unallocated purchases · £24.68"));
+    assert!(html.contains("Set up your Personal budget"));
+    let html = text(
+        app.clone()
+            .oneshot(request(
+                "GET",
+                "/budgets/personal/edit",
+                &cookie,
+                "",
+                "text/html",
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(html.contains("Monthly start day") && html.contains("No categories yet"));
+    let fields = serde_urlencoded::to_string([
+        ("csrf", csrf.as_str()),
+        ("version", "0"),
+        ("start_day", "31"),
+        ("new_category", "Shopping & <extras>"),
+        ("new_amount", "50.01"),
+    ])
+    .unwrap();
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/budgets/personal/edit",
+            &cookie,
+            fields.clone(),
+            "application/x-www-form-urlencoded",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()["location"],
+        "/budgets?account=personal&saved=true"
+    );
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/budgets/personal/edit",
+            &cookie,
+            fields,
+            "application/x-www-form-urlencoded",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    for (token, day, amount) in [
+        ("bad", "25", "10"),
+        (csrf.as_str(), "32", "10"),
+        (csrf.as_str(), "25", "-1"),
+        (csrf.as_str(), "25", "1.001"),
+    ] {
+        let fields = format!(
+            "csrf={token}&version=1&start_day={day}&new_category=Other&new_amount={amount}"
+        );
+        let response = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/budgets/personal/edit",
+                &cookie,
+                fields,
+                "application/x-www-form-urlencoded",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/budgets/joint/edit",
+            &cookie,
+            format!("csrf={csrf}&version=0&start_day=25&new_category=Shared&new_amount=200"),
+            "application/x-www-form-urlencoded",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let html = text(
+        app.clone()
+            .oneshot(request(
+                "GET",
+                "/budgets?account=personal&date=2026-02-28",
+                &cookie,
+                "",
+                "text/html",
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(html.contains("2026-02-28 → 2026-03-30") && html.contains("£50.01"));
+    assert!(!html.contains("Shopping & <extras>") && html.contains("&amp;"));
+    assert!(html.contains("Within budget"));
+    let fields = serde_urlencoded::to_string([
+        ("csrf", csrf.as_str()),
+        ("version", "1"),
+        ("start_day", "31"),
+        ("amount:Shopping & <extras>", "0"),
+        ("amount:Shared", ""),
+    ])
+    .unwrap();
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/budgets/personal/edit",
+            &cookie,
+            fields,
+            "application/x-www-form-urlencoded",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let html = text(
+        app.clone()
+            .oneshot(request(
+                "GET",
+                "/budgets/personal/edit",
+                &cookie,
+                "",
+                "text/html",
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(html.contains("value=\"0.00\"") && html.contains("value=\"31\""));
+    let html = text(
+        app.clone()
+            .oneshot(request(
+                "GET",
+                "/budgets?account=joint&date=2026-02-28",
+                &cookie,
+                "",
+                "text/html",
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(html.contains("2026-02-25 → 2026-03-24") && html.contains("£200.00"));
+    for path in [
+        "/budgets?account=invalid",
+        "/budgets?date=2026-02-30",
+        "/budgets?date=0001-01-01",
+        "/budgets/invalid/edit",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request("GET", path, &cookie, "", "text/html"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
 async fn settings_save_rejects_stale_edits_and_tokens_and_invalidates_old_run_forms() {
     let (directory, app, cookie, csrf) = app().await;
     let db = rusqlite::Connection::open(directory.path().join("recon.sqlite3")).unwrap();

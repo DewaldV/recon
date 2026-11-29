@@ -66,6 +66,36 @@ the merchant-wide fallback. Rules preserve explicit choices and recorded runs.
 **Remember saved account choice** opens the rule editor from a purchase. Save
 purchase edits first; an existing rule's setting takes precedence over the suggestion.
 
+## Budgets and spending
+
+1. Open **Budgets → Configure Personal budget** (or **Joint**). Each budget has
+   its own monthly start day and recurring GBP allowance per category.
+2. Choose a day from 1–31. Shorter months use their last day; a period ends the
+   day before the next start. For example, day 31 gives 28 February–30 March in 2026.
+3. Enter category amounts or add a category. Blank means not budgeted; zero is an
+   explicit zero allowance. Save each budget separately.
+4. On **Budgets**, switch between Personal and Joint and choose any date within
+   the period you want, or use previous/current/next period links.
+5. See budgeted, spent, remaining, category overspending and unbudgeted totals.
+   Expand a category's purchases to review its contributing transactions.
+   Uncategorised spending is unbudgeted; purchases without an account appear
+   separately under **Unallocated purchases** with review links.
+
+Spending counts each canonical imported purchase once by **transaction date**,
+using effective account/category choices (including defaults, rules and overrides).
+Purchases in recorded runs retain their snapshotted allocation and category.
+All funding states count, including external, excluded and funded: funding status
+does not determine whether a purchase occurred. Source conflicts use the original
+canonical purchase and are flagged. Pending transactions, credits/refunds, fees
+and rows that could not become purchases are not included.
+
+The current recurring plan applies to every viewed period, including the past;
+there is no rollover or historical effective-date scheduling. Category overspending
+is shown separately from unbudgeted spending, and overall remaining subtracts all
+allocated spending. Unallocated purchases may appear in both budget views if their
+date lies within both periods, but are included in neither budget's totals.
+Budget saves are atomic, version-checked and included in backups.
+
 ## Run and resume
 
 1. In **Configuration**, save the source account ID (`acc_…`) and credit-card pot

@@ -17,6 +17,7 @@ The ledger schema is defined in [`migrations/`](../../migrations/) and applied b
 | [0008](../../migrations/0008_recon_cutover.sql) | Permanent posting-date boundary. |
 | [0009](../../migrations/0009_import_repairs.sql) | Audited links between original and repaired observations. |
 | [0010](../../migrations/0010_destination_settings.sql) | Versioned Personal/Joint account and pot settings. |
+| [0011](../../migrations/0011_budgets.sql) | Versioned Personal/Joint monthly start days and category allowances in pennies. |
 
 ## Source and decision invariants
 

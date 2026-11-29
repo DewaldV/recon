@@ -23,7 +23,8 @@ note matching, restore rejection, hosted authentication, shutdown recovery, and
 HTTP protections. Firefox covers password login/logout, SIGTERM/restart, imports,
 service-worker share POSTs, pending-file retention through login/session expiry,
 share validation, discard, queue limits and expiry,
-merchant/rule approval, draft/focus preservation, staging, configuration, source
+merchant/rule approval, draft/focus preservation, staging, configuration, budgets
+(separate start days, period navigation, persistence and mobile layout), source
 dispositions, run preview, restart, and the token-only note-recovery form.
 
 `recon-coverage` uses devenv's `cargo-llvm-cov` and matching LLVM tools. Open

@@ -24,11 +24,13 @@ fn invalid_service_configuration_leaves_existing_and_new_data_untouched() {
     let data = directory.path().join("ledger");
     drop(Store::open(&data).unwrap());
     let database = data.join("recon.sqlite3");
-    // Model the pre-destination-settings schema so an accidental Store::open
-    // would run migration 0010 and create a pre-migration backup.
+    // Model the pre-budget schema so an accidental Store::open
+    // would run migration 0011 and create a pre-migration backup.
     rusqlite::Connection::open(&database)
         .unwrap()
-        .execute_batch("DROP TABLE destination_settings; PRAGMA user_version=9;")
+        .execute_batch(
+            "DROP TABLE budget_limits; DROP TABLE budget_versions; PRAGMA user_version=10;",
+        )
         .unwrap();
     let before = fs::read(&database).unwrap();
     let bad_hash = directory.path().join("bad-hash");

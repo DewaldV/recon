@@ -23,6 +23,7 @@ to domain modules; SQLite and parsing work use a bounded blocking worker.
 | `src/history_import.rs`, `src/cutover.rs` | Historical decisions and permanent posting-date boundary. |
 | `src/recon.rs` | Handling history and legacy workspace records. |
 | `src/settings.rs` | Persistent Personal/Joint account and pot destinations. |
+| `src/budgets.rs` | Recurring Personal/Joint category budgets, custom monthly periods and spending totals. |
 | `src/execution.rs`, `src/monzo/`, `src/monzo.rs` | Immutable runs, deposits, notes, and recovery. |
 | `src/web/`, `src/web.rs`, `templates/`, `static/` | Local HTTP interface and assets. |
 | `src/web/auth.rs`, `flake.nix`, `nix/` | Password sessions, proxy origin configuration, packaging and service module. |

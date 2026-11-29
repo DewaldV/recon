@@ -25,6 +25,7 @@ use crate::{
     storage::{ImportSummary, Store},
 };
 mod auth;
+mod budgets;
 mod settings;
 mod share;
 mod workflow;
@@ -168,6 +169,11 @@ pub fn router(state: AppState) -> Router {
         .route("/merchants", get(workflow::merchants))
         .route("/rules", get(workflow::rules))
         .route("/settings", get(settings::page).post(settings::save))
+        .route("/budgets", get(budgets::overview))
+        .route(
+            "/budgets/{allocation}/edit",
+            get(budgets::edit).post(budgets::save),
+        )
         .route("/run", get(workflow::prepare))
         .route("/runs", get(workflow::runs))
         .route("/runs/start", post(workflow::start))

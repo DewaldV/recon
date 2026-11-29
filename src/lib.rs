@@ -1,3 +1,4 @@
+pub mod budgets;
 pub mod config;
 pub mod cutover;
 pub mod execution;
