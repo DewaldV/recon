@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Configuration</h1>
-<p>Save the source account and credit-card pot IDs for each allocation. These destinations are stored locally and used for future recons.</p>
-{% if saved %}<p class="notice" role="status">Destination settings saved.</p>{% endif %}
+<h1>Settings</h1>
+<p>Save the source account and credit-card pot IDs for Personal and Joint. Each run deposits into these pots.</p>
+{% if saved %}<p class="notice" role="status">Settings saved.</p>{% endif %}
 <form method="post" action="/settings" class="panel" autocomplete="off">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ settings.version }}">
   <fieldset><legend>Personal</legend>
@@ -14,8 +14,8 @@
     <label>Credit-card pot ID <input name="joint_pot" value="{{ settings.joint_pot }}" placeholder="pot_…" maxlength="99" spellcheck="false"></label>
   </fieldset>
   <p class="muted">Leave both fields empty for an allocation you do not use. Each configured allocation needs both IDs. Monzo verifies the destinations before execution.</p>
-  <p>Provide a temporary access token on the run or resume screen each time. Tokens are never saved in configuration. Changes here apply to future runs; an existing run keeps its recorded destinations.</p>
-  <button>Save configuration</button>
+  <p>Each run asks for a temporary Monzo access token. Tokens are never saved. Changes apply to future runs; existing transfers keep their recorded destinations.</p>
+  <button>Save settings</button>
 </form>
-<a href="/run">Continue to next recon</a>
+<a href="/run">Go to Run</a>
 {% endblock %}

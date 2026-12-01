@@ -1,11 +1,18 @@
-use super::*;
-use crate::settings::DestinationSettings;
+use askama::Template;
+use axum::{
+    extract::{Form, Query, State},
+    response::{Html, Redirect},
+};
+use serde::Deserialize;
+
+use super::{AppState, render};
+use crate::{Result, settings::Settings};
 
 #[derive(Template)]
 #[template(path = "settings.html")]
-struct Settings {
+struct Page {
     csrf: String,
-    settings: DestinationSettings,
+    settings: Settings,
     saved: bool,
 }
 
@@ -19,9 +26,9 @@ pub(super) async fn page(
     State(state): State<AppState>,
     Query(query): Query<SettingsQuery>,
 ) -> Result<Html<String>> {
-    render(Settings {
+    render(Page {
         csrf: state.0.csrf.clone(),
-        settings: state.work(|s| s.destination_settings()).await?,
+        settings: state.work(|s| s.settings()).await?,
         saved: query.saved,
     })
 }
@@ -44,7 +51,7 @@ pub(super) async fn save(
     state.check_csrf(&form.csrf)?;
     state
         .work(move |s| {
-            s.save_destination_settings(DestinationSettings {
+            s.save_settings(Settings {
                 version: form.version,
                 personal_account: form.personal_account,
                 personal_pot: form.personal_pot,

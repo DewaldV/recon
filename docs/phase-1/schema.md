@@ -18,27 +18,32 @@ The ledger schema is defined in [`migrations/`](../../migrations/) and applied b
 | [0009](../../migrations/0009_import_repairs.sql) | Audited links between original and repaired observations. |
 | [0010](../../migrations/0010_destination_settings.sql) | Versioned Personal/Joint account and pot settings. |
 | [0011](../../migrations/0011_budgets.sql) | Versioned Personal/Joint monthly start days and category allowances in pennies. |
+| [0012](../../migrations/0012_simplify.sql) | The simplified ledger: transactions, transfers, merchants, aliases, rules, budgets, settings. `src/legacy.rs` copies data from 0001–0011 and drops those tables. |
 
-## Source and decision invariants
+Migrations 0001–0011 only matter for upgrading older databases. A new database
+runs them and then 0012, which leaves only the current tables.
 
-`source_accounts` identifies the Virgin account, independently of physical cards
-and Personal/Joint allocation. Imports retain exact bytes, hash, filename, and time.
-Purchases use `(source_account_id, reference)` identity; composite foreign keys
-keep observations and purchases in the same source account.
+## Current tables
 
-Every source record has an observation, including malformed and non-purchase rows.
-Overlaps reuse a purchase only when canonical fields agree. Conflicts retain their
-observations without overwriting the purchase. Repairs link corrected observations
-to originals. CSV record ordinals include the header as record 1 and may span
-multiple physical lines.
+| Table | Holds |
+| --- | --- |
+| `transactions` | One row per Virgin reference. Fixed source fields (dates, signed amount in pennies, merchant, card, original currency) and editable `account`, `category`, `description` and `handling` (`open`, `external` (shown as Done), `ignored`). `transfer_id` links a funded or pending transaction; `version` guards concurrent edits. |
+| `transfers` | One Monzo pot deposit: uuid `id` (also the deduplication ID and `recon_transfer` metadata), account, destination, amount, note, `pending`/`confirmed`, Monzo transaction ID, last message and candidate matches. At most one pending transfer per account. |
+| `merchants`, `aliases`, `rules` | Merchant defaults by normalized name, exact aliases to a merchant, and Personal/Joint rules per merchant and optional card. |
+| `categories` | Category names, unique by normalized name. |
+| `budgets`, `budget_amounts` | Start day and version per account, and category allowances. |
+| `settings` | One row: destinations and a version. |
 
-Amounts are integer pennies. Purchase currency is GBP billing currency; original
-transaction currency is stored separately. Rust validates calendar dates and
-financial fields before insertion.
+Invariants:
 
-Source/audit records are append-only. Account decision versions start at 1; absence
-means version 0. Mutations check expected versions before appending. Staging records
-effective-decision signatures; runs snapshot their approved instructions and keys.
+- A reference is imported once. Re-imports skip it; differing details are reported
+  and the stored row is kept.
+- A transaction on a transfer is `open` with an account (enforced by a CHECK).
+  Its account, amount and handling don't change; Rust enforces this.
+- Status is derived: transfer state first, then handling, then whether account and
+  category are set.
+- Deposits from before 0012 were one per purchase; each became a confirmed
+  transfer, keyed by its original deduplication ID.
 
 ## Connection and migration policy
 
@@ -52,5 +57,4 @@ effective-decision signatures; runs snapshot their approved instructions and key
 - SQLite's backup API creates consistent snapshots. Data directories use 0700;
   database/lock files use 0600.
 
-Execution recovery also depends on `execution.guard`, outside SQLite. Follow the
-[restore procedure](../development.md#restore) when restoring a snapshot.
+Follow the [restore procedure](../development.md#restore) when restoring a snapshot.

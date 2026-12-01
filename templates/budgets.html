@@ -19,7 +19,6 @@
   <div class="panel metric"><span>Over category limits</span><strong>£{{ over }}</strong><small>Overspending in budgeted categories</small></div>
   <div class="panel metric"><span>Not budgeted</span><strong>£{{ unbudgeted }}</strong><small>Includes uncategorised purchases</small></div>
 </div>
-{% if spending.conflicts > 0 %}<p class="warning">{{ spending.conflicts }} purchases have source conflicts. Totals use their original imported values; review the flagged purchases below.</p>{% endif %}
 <h2>Spending by category</h2>
 {% if spending.categories.is_empty() %}<p class="panel">No category budgets or allocated purchases for this period. Configure your budget or import and allocate purchases to get started.</p>{% else %}
 <div class="table-scroll"><table>
@@ -27,7 +26,7 @@
   <tbody>{% for row in spending.categories %}<tr>
     <td><strong>{{ row.label() }}</strong>
       {% if !row.purchases.is_empty() %}<details class="budget-purchases"><summary>{{ row.purchases.len() }} purchases</summary><ul>
-        {% for purchase in row.purchases %}<li><a href="/review/{{ purchase.id }}/edit">{{ purchase.date }} · {{ purchase.merchant }} · £{{ purchase.amount }}</a>{% if purchase.conflict %} <span class="badge error">Source conflict</span>{% endif %}</li>{% endfor %}
+        {% for purchase in row.purchases %}<li><a href="/transactions/{{ purchase.id }}">{{ purchase.date }} · {{ purchase.merchant }} · £{{ purchase.amount() }}</a></li>{% endfor %}
       </ul></details>{% else %}<small class="reference">No purchases this period</small>{% endif %}
     </td>
     <td class="amount">{% if row.limit.is_some() %}£{% endif %}{{ row.budget() }}</td><td class="amount">£{{ row.used() }}</td><td class="amount">{% if row.limit.is_some() %}£{% endif %}{{ row.balance() }}</td>
@@ -39,12 +38,12 @@
   <h2>Unallocated purchases · £{{ unallocated }}</h2>
   <p>These purchases fall within this period but have no Personal/Joint allocation. They are outside the totals above until allocated.</p>
   {% if spending.unallocated.is_empty() %}<p>No unallocated purchases in this period.</p>{% else %}
-  <ul class="budget-purchases">{% for purchase in spending.unallocated %}<li><a href="/review/{{ purchase.id }}/edit">{{ purchase.date }} · {{ purchase.merchant }} · £{{ purchase.amount }}</a>{% if purchase.conflict %} <span class="badge error">Source conflict</span>{% endif %}</li>{% endfor %}</ul>
+  <ul class="budget-purchases">{% for purchase in spending.unallocated %}<li><a href="/transactions/{{ purchase.id }}">{{ purchase.date }} · {{ purchase.merchant }} · £{{ purchase.amount() }}</a></li>{% endfor %}</ul>
   {% endif %}
 </section>
 <details class="panel"><summary>How these totals work</summary>
-  <p>Totals count each imported purchase once, by transaction date and effective account/category, including merchant defaults, account rules and purchase overrides. All funding states are included, including funded, externally handled and excluded purchases: exclusion from funding does not erase spending.</p>
-  <p>Only purchases imported into Recon are included. Pending transactions, credits/refunds, fees and source rows that could not be imported as purchases are not included. <a href="/">View imports and exceptions</a>.</p>
+  <p>Totals count each imported transaction once, by transaction date, account and category. Credits and refunds reduce spending in their category. Every status counts, including funded, done and ignored: whether Recon funds a transaction doesn't change whether it was spent.</p>
+  <p>Pending transactions and card payments are not imported, so they are not included.</p>
   <p>The current recurring budget is applied to every period, with no rollover. Remaining overall can be positive while individual categories are over budget. Personal and Joint may have different period boundaries; unallocated purchases appear in either view when they fall within its dates.</p>
 </details>
 {% endblock %}

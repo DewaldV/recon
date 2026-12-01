@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ t.merchant }}</h1>
+<p>{{ t.date }} · <span class="amount{% if t.is_credit() %} credit{% endif %}">£{{ t.amount() }}</span> · Card {{ t.card }} · {{ t.kind }} · <span class="badge {{ t.status().class() }}">{{ t.status().label() }}</span></p>
+<p class="muted">Reference {{ t.reference }} · posted {{ t.posting_date }}{% if t.original_currency != "GBP" %} · original currency {{ t.original_currency }}{% endif %}{% if !t.transfer_id.is_empty() %} · <a href="/transfers/{{ t.transfer_id }}">View transfer</a>{% endif %}</p>
+<form method="post" action="/transactions/{{ t.id }}" class="panel">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ t.version }}"><input type="hidden" name="back" value="{{ back }}">
+  {% if t.locked() %}
+  <p class="notice">This transaction is on a transfer, so its account and handling are fixed. You can still change its category and description.</p>
+  <input type="hidden" name="account" value="{{ t.account }}"><input type="hidden" name="handling" value="{{ t.handling }}">
+  <p>Account: <strong>{{ t.account }}</strong></p>
+  {% else %}
+  <label>Account <select name="account"><option value=""{% if t.account.is_empty() %} selected{% endif %}>Not set</option><option value="personal"{% if t.account == "personal" %} selected{% endif %}>Personal</option><option value="joint"{% if t.account == "joint" %} selected{% endif %}>Joint</option></select></label>
+  <label><input type="checkbox" name="remember_account"> Always use this account for {{ t.merchant }}</label>
+  {% endif %}
+  <label>Category <input name="category" value="{{ t.category }}" list="categories" maxlength="200"></label>
+  <label>Description <textarea name="description" maxlength="4000">{{ t.description }}</textarea></label>
+  <label><input type="checkbox" name="remember_default"> Save this category and description as the default for {{ t.merchant }}</label>
+  {% if !t.locked() %}
+  <fieldset><legend>Handling</legend>
+    <label><input type="radio" name="handling" value="open"{% if t.handling == "open" %} checked{% endif %}> Open: Recon funds it once it has an account and category</label>
+    <label><input type="radio" name="handling" value="external"{% if t.handling == "external" %} checked{% endif %}> Done: settled outside Recon, for example a partner paid it or it was reconciled before Recon</label>
+    <label><input type="radio" name="handling" value="ignored"{% if t.handling == "ignored" %} checked{% endif %}> Ignored: never fund it</label>
+  </fieldset>
+  {% endif %}
+  <button>Save</button> <a href="{{ back }}">Back to review</a>
+</form>
+<datalist id="categories">{% for name in categories %}<option value="{{ name }}">{% endfor %}</datalist>
+{% endblock %}

@@ -13,19 +13,21 @@ Enter the devenv environment with `direnv allow`, or prefix a command with
 | `recon-coverage` | Run Rust tests with coverage; print a summary and generate HTML. |
 | `recon-browser-check` | Build and run the headless Firefox smoke test. |
 
-Browser checks require free ports **7310** and **4444**. devenv supplies Python
+Browser checks require free ports **7310** (or set `RECON_SMOKE_PORT`) and **4444**. devenv supplies Python
 and geckodriver; install Firefox or set `RECON_FIREFOX` to its executable.
 The script uses a temporary database and cleans up its processes.
 
-Tests use synthetic data and mocked Monzo responses. Rust coverage includes
-identity, rules/staging, atomic edits, historical imports, immutable runs, retries,
-note matching, restore rejection, hosted authentication, shutdown recovery, and
-HTTP protections. Firefox covers password login/logout, SIGTERM/restart, imports,
-service-worker share POSTs, pending-file retention through login/session expiry,
-share validation, discard, queue limits and expiry,
-merchant/rule approval, draft/focus preservation, staging, configuration, budgets
-(separate start days, period navigation, persistence and mobile layout), source
-dispositions, run preview, restart, and the token-only note-recovery form.
+Tests use synthetic data, a fake bank and a mocked Monzo server. Rust tests cover
+CSV parsing, import identity and re-imports, credits, defaults and rules, edits and
+statuses, ready totals, budgets, transfers (one per account, labelling, recovery,
+ambiguous matches, cancelling, unknown-transfer detection), the Monzo client's
+requests, the upgrade from the versioned schema, hosted authentication and HTTP
+protections. Firefox covers password login/logout, SIGTERM/restart, Android
+sharing (service-worker share POSTs, retention through login and session expiry,
+validation, discard, limits and expiry), import and re-import, HTMX quick edits,
+catalogue defaults, bulk edits, handling, account rules, settings, run preview,
+budgets (start days, period navigation, persistence and mobile layout), and the
+pending-transfer recovery page. Browser checks never send a token.
 
 `recon-coverage` uses devenv's `cargo-llvm-cov` and matching LLVM tools. Open
 `target/llvm-cov/html/index.html` for per-file line, function, and region coverage.
@@ -61,20 +63,19 @@ local mode; hosted mode uses a persistent password and the configured external o
 Data defaults to `$XDG_DATA_HOME/recon`, falling back to `~/.local/share/recon`.
 `--data-dir` must be absolute and outside the repository, `~/Projects`, legacy
 recons, and configured sync roots. Existing ancestors are resolved to check symlinks.
-Directories use mode 0700; database, lock, and recovery files use 0600.
+Directories use mode 0700; database and lock files use 0600.
 
 Keep live SQLite data outside cloud-sync folders. Known home-directory sync roots
 are rejected; add others through colon-separated `RECON_SYNC_ROOTS` paths.
 
-Review previews record a global revision. Any intervening source/review change,
-including an unrelated edit, requires a fresh preview. Commits are atomic.
+Edits check the transaction's version, so a change made in another tab is
+rejected rather than overwritten. A run checks that the set of ready transactions
+hasn't changed since its preview.
 
 ## Backups
 
-Recon takes verified SQLite snapshots before new imports, review commits, and
-migrations of versioned databases. Unchanged reimports need no snapshot; recovery
-of quarantined rows takes one. Snapshots include original CSV bytes and provenance.
-There is no automatic retention policy.
+Recon takes verified SQLite snapshots before imports, before recording a run's
+transfers, and before schema upgrades. There is no automatic retention policy.
 
 With the app stopped, create a snapshot manually:
 
@@ -86,34 +87,23 @@ For a custom database, include its `--data-dir`. Verified snapshots are named
 `backups/recon-*.sqlite3`; `pending-*.sqlite3` files are incomplete and must not
 be restored.
 
-### Execution recovery record
-
-`execution.guard` is a private, fsynced watermark of the latest execution event
-and operation identity. It is written before deposit/note mutations and after
-recording their results. It lives outside SQLite to detect a restored stale ledger.
-
-The backup command copies **SQLite only**. Preserve the **latest** `execution.guard`
-separately and retain the original data directory. Do not roll the guard back to
-match a snapshot.
-
 ### Restore
 
 With the app stopped:
 
 1. Create a private local directory (0700).
-2. Copy a verified snapshot into it as `recon.sqlite3`.
-3. Copy the latest `execution.guard` from the original data directory. Set both
-   files to 0600.
-4. Start with `cargo run -- --data-dir /absolute/path/to/restore`.
-5. Check imports, run instructions, and results before adopting the restore.
+2. Copy a verified snapshot into it as `recon.sqlite3` (0600).
+3. Start with `cargo run -- --data-dir /absolute/path/to/restore`.
+4. Check transactions, transfers and settings before adopting the restore.
 
-Startup checks integrity, foreign keys, and schema compatibility. A missing guard
-on an execution-capable database, a newer guard, or a mismatched operation identity
-blocks execution while leaving review/history available. Prefer a newer complete
-database. Otherwise, reconcile bank outcomes and original operation/deduplication
-identities; there is no automated ledger-repair or guard-reset command. Do not
-delete or edit the guard to bypass the block.
+Startup checks integrity, foreign keys, and schema compatibility.
 
-The guard cannot detect rollback/loss of both files or later payments absent from
-an old pre-execution database. Reconcile such restores against bank records before
-treating any purchases as outstanding.
+Monzo is the record of what was paid. Before a run, Recon lists recent Monzo
+transactions on each source account and stops if one is labelled with a Recon
+transfer this database doesn't know about, which is what a restore from before a
+run looks like. It can't detect a deposit that was never labelled (for example,
+if the restore lost a transfer that failed before labelling). After restoring,
+check **Transfers** against the Monzo app before running.
+
+Earlier versions kept an `execution.guard` file next to the database. It is no
+longer used and can be deleted after upgrading.

@@ -1,14 +1,14 @@
 //! Backend-only temporary credentials. No remote error body is surfaced or logged.
-use crate::execution::{Bank, BankFailure, Destination, Operation};
+use crate::{
+    settings::Destination,
+    transfers::{Bank, BankFailure, BankTransaction, Transfer},
+};
+use chrono::{DateTime, Utc};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::time::Duration;
 use zeroize::Zeroizing;
 
-mod matching;
 #[cfg(test)]
 mod tests;
 
@@ -32,7 +32,7 @@ fn preflight_failure(allocation: &str, check: &str, detail: impl AsRef<str>) -> 
         _ => "Configured account",
     };
     let message = format!(
-        "{label} preflight failed ({check}): {} No deposits were submitted by this preflight check.",
+        "{label} preflight failed ({check}): {} Nothing was sent.",
         detail.as_ref()
     );
     // Only locally composed diagnostics: no token, IDs, response bodies or request headers.
@@ -58,7 +58,7 @@ impl Monzo {
             client,
             token,
             base_url: "https://api.monzo.com".into(),
-            poll_delay: Duration::from_millis(250),
+            poll_delay: Duration::from_secs(1),
         })
     }
     async fn request(
@@ -150,86 +150,6 @@ impl Monzo {
                 preflight_failure(allocation, path, detail)
             })
     }
-
-    async fn discover_transactions(
-        &self,
-        operations: &[Operation],
-        used: &BTreeSet<String>,
-    ) -> std::result::Result<Vec<(i64, String)>, BankFailure> {
-        let mut accounts: BTreeMap<&str, Vec<&Operation>> = BTreeMap::new();
-        for op in operations {
-            accounts
-                .entry(&op.destination.account_id)
-                .or_default()
-                .push(op);
-        }
-        let mut matches = Vec::new();
-        for (account, ops) in accounts {
-            let start = ops
-                .iter()
-                .map(|o| matching::timestamp(&o.started_at))
-                .collect::<std::result::Result<Vec<_>, _>>()?
-                .into_iter()
-                .min()
-                .ok_or(BankFailure::NoteMatchPending)?
-                - chrono::Duration::seconds(5);
-            let end = ops
-                .iter()
-                .map(|o| matching::timestamp(&o.confirmed_at))
-                .collect::<std::result::Result<Vec<_>, _>>()?
-                .into_iter()
-                .max()
-                .ok_or(BankFailure::NoteMatchPending)?
-                + chrono::Duration::seconds(5);
-            let mut since = start.to_rfc3339();
-            let mut cursors = BTreeSet::new();
-            let mut transactions = BTreeMap::new();
-            let mut complete = false;
-            for _ in 0..1000 {
-                let page = self
-                    .request(
-                        Method::GET,
-                        "/transactions",
-                        &[
-                            ("account_id", account.into()),
-                            ("since", since.clone()),
-                            ("before", end.to_rfc3339()),
-                            ("limit", "100".into()),
-                        ],
-                    )
-                    .await?;
-                let rows = page["transactions"]
-                    .as_array()
-                    .ok_or(BankFailure::Uncertain)?;
-                for tx in rows {
-                    if let Some(id) = tx["id"].as_str() {
-                        transactions.insert(id.to_owned(), tx.clone());
-                    }
-                }
-                if rows.len() < 100 {
-                    complete = true;
-                    break;
-                }
-                let next = rows
-                    .last()
-                    .and_then(|r| r["id"].as_str())
-                    .ok_or(BankFailure::Uncertain)?;
-                if !cursors.insert(next.to_owned()) {
-                    return Err(BankFailure::Uncertain);
-                }
-                since = next.into();
-            }
-            if !complete {
-                return Err(BankFailure::Uncertain);
-            }
-            matches.extend(matching::match_transactions(
-                &ops,
-                &transactions.into_values().collect::<Vec<_>>(),
-                used,
-            )?);
-        }
-        Ok(matches)
-    }
 }
 impl Bank for Monzo {
     async fn preflight(
@@ -238,13 +158,15 @@ impl Bank for Monzo {
     ) -> std::result::Result<(), BankFailure> {
         for (target, total) in destinations {
             let allocation = target.allocation.as_str();
-            target.validate().map_err(|_| {
-                preflight_failure(
+            if !crate::settings::valid_id(&target.account_id, "acc_")
+                || !crate::settings::valid_id(&target.pot_id, "pot_")
+            {
+                return Err(preflight_failure(
                     allocation,
                     "configuration",
-                    "Account or pot ID format is invalid. Check Configuration.",
-                )
-            })?;
+                    "Account or pot ID format is invalid. Check Settings.",
+                ));
+            }
             let kind = if target.allocation == "personal" {
                 "uk_retail"
             } else {
@@ -326,69 +248,104 @@ impl Bank for Monzo {
                     "insufficient funds",
                     format!(
                         "The source account's available balance is below the £{} required for this allocation. Money already in pots is not part of the available account balance.",
-                        crate::recon::format_pennies(*total)
+                        crate::transactions::money(*total)
                     ),
                 ));
             }
         }
         Ok(())
     }
-    async fn deposit(
-        &self,
-        operation: &Operation,
-    ) -> std::result::Result<Option<String>, BankFailure> {
+    async fn deposit(&self, transfer: &Transfer) -> std::result::Result<(), BankFailure> {
         let result = self
             .request(
                 Method::PUT,
-                &format!("/pots/{}/deposit", operation.destination.pot_id),
+                &format!("/pots/{}/deposit", transfer.pot_id),
                 &[
-                    (
-                        "source_account_id",
-                        operation.destination.account_id.clone(),
-                    ),
-                    ("amount", operation.amount_pence.to_string()),
-                    ("dedupe_id", operation.dedupe_id.clone()),
+                    ("source_account_id", transfer.account_id.clone()),
+                    ("amount", transfer.amount_pence.to_string()),
+                    ("dedupe_id", transfer.id.clone()),
                 ],
             )
             .await?;
-        if result["id"] != operation.destination.pot_id || result["currency"] != "GBP" {
+        if result["id"] != transfer.pot_id.as_str() {
             return Err(BankFailure::Uncertain);
         }
-        // The documented response is a pot. Use a transaction ID if Monzo also
-        // supplies one; otherwise resolve the account's pot-transfer transaction.
-        Ok(result["transaction_id"]
-            .as_str()
-            .or_else(|| result["transaction"]["id"].as_str())
-            .filter(|id| crate::execution::valid_id(id, "tx_"))
-            .map(str::to_owned))
+        Ok(())
     }
-    async fn find_transactions(
+
+    async fn transactions(
         &self,
-        operations: &[Operation],
-        used: &BTreeSet<String>,
-    ) -> std::result::Result<Vec<(i64, String)>, BankFailure> {
-        for attempt in 0..5 {
-            match self.discover_transactions(operations, used).await {
-                Err(BankFailure::NoteMatchPending) if attempt < 4 => {
-                    tokio::time::sleep(self.poll_delay).await
+        account_id: &str,
+        since: DateTime<Utc>,
+    ) -> std::result::Result<Vec<BankTransaction>, BankFailure> {
+        let mut cursor = since.to_rfc3339();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut listed = Vec::new();
+        for _ in 0..100 {
+            let page = self
+                .request(
+                    Method::GET,
+                    "/transactions",
+                    &[
+                        ("account_id", account_id.into()),
+                        ("since", cursor.clone()),
+                        ("limit", "100".into()),
+                    ],
+                )
+                .await?;
+            let rows = page["transactions"]
+                .as_array()
+                .ok_or(BankFailure::Uncertain)?;
+            for tx in rows {
+                let id = tx["id"].as_str().ok_or(BankFailure::Uncertain)?;
+                if !seen.insert(id.to_owned()) {
+                    continue;
                 }
-                result => return result,
+                if tx["account_id"].as_str().is_some_and(|a| a != account_id) {
+                    continue;
+                }
+                let metadata = &tx["metadata"];
+                listed.push(BankTransaction {
+                    id: id.into(),
+                    created: tx["created"].as_str().unwrap_or_default().into(),
+                    amount: tx["amount"].as_i64().ok_or(BankFailure::Uncertain)?,
+                    currency: tx["currency"].as_str().unwrap_or_default().into(),
+                    pot_id: metadata["pot_id"].as_str().unwrap_or_default().into(),
+                    marker: metadata["recon_transfer"]
+                        .as_str()
+                        .or_else(|| metadata["recon_operation"].as_str())
+                        .unwrap_or_default()
+                        .into(),
+                    declined: tx["decline_reason"].as_str().is_some_and(|r| !r.is_empty()),
+                });
             }
+            if rows.len() < 100 {
+                return Ok(listed);
+            }
+            cursor = rows
+                .last()
+                .and_then(|r| r["id"].as_str())
+                .ok_or(BankFailure::Uncertain)?
+                .into();
         }
-        Err(BankFailure::NoteMatchPending)
+        Err(BankFailure::Uncertain)
     }
+
     async fn annotate(
         &self,
-        operation: &Operation,
+        transfer: &Transfer,
         transaction_id: &str,
     ) -> std::result::Result<(), BankFailure> {
+        if !crate::settings::valid_id(transaction_id, "tx_") {
+            return Err(BankFailure::Rejected);
+        }
         let response = self
             .request(
                 Method::PATCH,
                 &format!("/transactions/{transaction_id}"),
                 &[
-                    ("metadata[notes]", operation.note.clone()),
-                    ("metadata[recon_operation]", operation.dedupe_id.clone()),
+                    ("metadata[notes]", transfer.note.clone()),
+                    ("metadata[recon_transfer]", transfer.id.clone()),
                 ],
             )
             .await?;
@@ -396,5 +353,9 @@ impl Bank for Monzo {
             return Err(BankFailure::Uncertain);
         }
         Ok(())
+    }
+
+    fn poll_delay(&self) -> Duration {
+        self.poll_delay
     }
 }

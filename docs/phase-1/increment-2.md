@@ -3,7 +3,7 @@
 Historical scope, implemented with Rust and Firefox checks passing. Separate
 merchant-sheet real-data acceptance was not recorded. See
 [verification](increment-2-verification.md) and the
-[current workflow](../single-queue-workflow.md).
+[current workflow](../workflow.md).
 
 ## Delivered
 

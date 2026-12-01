@@ -1,7 +1,7 @@
 # Increment 1 verification
 
 Historical record, validated locally on 2026-11-01. For current behavior, see the
-[workflow guide](../single-queue-workflow.md).
+[workflow guide](../workflow.md).
 
 ## Automated checks
 

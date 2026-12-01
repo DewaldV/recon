@@ -8,7 +8,7 @@ use recon::{
 };
 
 #[derive(Parser)]
-#[command(about = "Local Virgin credit-card review, staging, and resumable Monzo reconciliation.")]
+#[command(about = "Virgin credit-card review and Monzo pot reconciliation.")]
 struct Args {
     /// Backend listener. Caddy should proxy to this loopback address.
     #[arg(long, default_value = "127.0.0.1:7310")]
@@ -20,7 +20,7 @@ struct Args {
     #[arg(long)]
     password_hash_file: Option<PathBuf>,
     /// Read a password from stdin, print its Argon2id hash, and exit.
-    #[arg(long, conflicts_with_all = ["backup", "start_date", "repair_import"])]
+    #[arg(long, conflicts_with = "backup")]
     hash_password: bool,
     /// Private local directory outside the repository and cloud-sync folders.
     #[arg(long)]
@@ -28,20 +28,6 @@ struct Args {
     /// Write a verified SQLite snapshot and exit, with the app otherwise stopped.
     #[arg(long)]
     backup: bool,
-    /// Set a permanent inclusive posting-date start boundary and exit (app must be stopped).
-    #[arg(
-        long,
-        value_name = "YYYY-MM-DD",
-        requires = "cutover_reason",
-        conflicts_with = "backup"
-    )]
-    start_date: Option<String>,
-    /// Evidence that earlier purchases belong to historical reconciliation.
-    #[arg(long, requires = "start_date")]
-    cutover_reason: Option<String>,
-    /// Retry validated CSV repairs for an archived import, then exit (app stopped).
-    #[arg(long, value_name = "IMPORT_ID", conflicts_with_all = ["backup", "start_date"])]
-    repair_import: Option<i64>,
 }
 
 #[tokio::main]
@@ -65,7 +51,7 @@ async fn run() -> recon::Result<()> {
     // Validate service settings and reserve the listener before opening the ledger:
     // Store::open can migrate an existing database. Maintenance commands do not
     // need a listener or authentication configuration.
-    let server = if args.backup || args.start_date.is_some() || args.repair_import.is_some() {
+    let server = if args.backup {
         None
     } else {
         if !args.listen.ip().is_loopback() || args.listen.port() == 0 {
@@ -89,32 +75,9 @@ async fn run() -> recon::Result<()> {
         Some((config, listener))
     };
     let directory = config::data_directory(args.data_dir)?;
-    let mut store = tokio::task::spawn_blocking(move || Store::open(&directory))
+    let store = tokio::task::spawn_blocking(move || Store::open(&directory))
         .await
         .map_err(|_| recon::Error::Worker)??;
-    if let Some(id) = args.repair_import {
-        let result = tokio::task::spawn_blocking(move || store.repair_import(id))
-            .await
-            .map_err(|_| recon::Error::Worker)??;
-        if let Some(path) = result.backup {
-            println!("Verified backup: {}", path.display());
-        }
-        println!("Recovered {} quarantined source rows.", result.repaired);
-        return Ok(());
-    }
-    if let Some(date) = args.start_date {
-        let reason = args.cutover_reason.expect("clap requires cutover evidence");
-        let result = tokio::task::spawn_blocking(move || store.set_cutover(&date, &reason))
-            .await
-            .map_err(|_| recon::Error::Worker)??;
-        println!(
-            "Verified backup: {}\nExcluded {} pre-cutover purchases; resolved {} pre-cutover source exceptions.",
-            result.backup.display(),
-            result.excluded,
-            result.resolved_exceptions
-        );
-        return Ok(());
-    }
     if args.backup {
         let path = tokio::task::spawn_blocking(move || store.backup())
             .await
@@ -125,7 +88,7 @@ async fn run() -> recon::Result<()> {
     let (config, listener) = server.expect("Maintenance commands return before serving");
     let state = AppState::with_config(store, config)?;
     println!(
-        "Recon is running. Execution needs a temporary Monzo token.\nOpen Recon in your browser:\n{}",
+        "Recon is running. Open it in your browser:\n{}",
         state.startup_url()
     );
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

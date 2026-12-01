@@ -1,5 +1,5 @@
-//! Pure, bounded Virgin parsing. Original file bytes are archived by storage.
-use std::collections::{HashMap, HashSet};
+//! Pure, bounded Virgin CSV parsing. Storage decides which rows are new.
+use std::collections::HashSet;
 
 use chrono::NaiveDate;
 
@@ -23,29 +23,29 @@ const HEADERS: [&str; 14] = [
     "Card Used",
 ];
 
-pub const REPAIR_METHOD: &str = "monzo-vcc-extra-columns-v1";
-
+/// A billed card transaction. Credits have a negative amount.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Purchase {
+pub struct Transaction {
     pub reference: String,
+    pub kind: &'static str,
     pub transaction_date: String,
     pub posting_date: String,
     pub amount_pence: i64,
     pub merchant: String,
-    pub card_used: String,
+    pub card: String,
     pub original_currency: String,
 }
 
 #[derive(Debug)]
-pub struct Observation {
-    pub record_number: i64,
-    pub source_text: String,
-    pub disposition: &'static str,
-    pub reason: Option<&'static str>,
-    pub purchase: Option<Purchase>,
-    pub posting_date: Option<String>,
-    /// Canonical columns after the CLI-compatible extra-column repair.
-    pub repaired: Option<Vec<String>>,
+pub enum Row {
+    Transaction(Transaction),
+    /// Pending rows and card payments: never stored. Pending rows return once billed.
+    Skipped,
+    Unreadable {
+        record: i64,
+        reason: &'static str,
+        line: String,
+    },
 }
 
 /// Positive decimal GBP with exactly two decimal places; optional valid grouping.
@@ -69,13 +69,13 @@ pub fn pennies(text: &str) -> Option<i64> {
     (result > 0).then_some(result)
 }
 
-pub(crate) fn date(text: &str) -> bool {
+pub fn date(text: &str) -> bool {
     text.len() == 10
         && NaiveDate::parse_from_str(text, "%Y-%m-%d")
             .is_ok_and(|date| date.format("%Y-%m-%d").to_string() == text)
 }
 
-pub fn parse(bytes: &[u8]) -> Result<Vec<Observation>> {
+pub fn parse(bytes: &[u8]) -> Result<Vec<Row>> {
     if bytes.len() > MAX_UPLOAD {
         return Err(Error::Invalid("CSV exceeds the 10 MiB limit.".into()));
     }
@@ -94,13 +94,16 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Observation>> {
         || actual.len() != HEADERS.len()
         || HEADERS.iter().any(|h| !actual.contains(h))
     {
-        return Err(Error::Invalid("Expected the 14 original Virgin export columns, including Reference Number. Do not upload a spreadsheet batch CSV.".into()));
+        return Err(Error::Invalid(
+            "Expected the 14 original Virgin export columns, including Reference Number.".into(),
+        ));
     }
     let indices: Vec<_> = HEADERS
         .iter()
         .map(|h| header.iter().position(|x| x == *h).unwrap())
         .collect();
-    let mut observations = Vec::new();
+    let standard = header.iter().eq(HEADERS);
+    let mut rows = Vec::new();
     let mut record = csv::StringRecord::new();
     loop {
         let start = reader.position().byte() as usize;
@@ -108,56 +111,77 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Observation>> {
             Ok(false) => break,
             Err(_) => {
                 return Err(Error::Invalid(
-                    "CSV contains unreadable records; import rejected without changes.".into(),
+                    "CSV contains unreadable records; nothing was imported.".into(),
                 ));
             }
             Ok(true) => {}
         }
         let end = reader.position().byte() as usize;
-        let mut row = Observation {
-            record_number: observations.len() as i64 + 2,
-            source_text: text[start..end].to_owned(),
-            disposition: "malformed",
-            reason: Some("Unexpected column count; no validated automatic repair was available."),
-            purchase: None,
-            posting_date: None,
-            repaired: None,
-        };
-        if record.len() == HEADERS.len() {
+        let number = rows.len() as i64 + 2;
+        let line = || text[start..end].trim_end().chars().take(2000).collect();
+        let row = if record.len() == HEADERS.len() {
             let values: Vec<_> = indices.iter().map(|&i| &record[i]).collect();
-            row.posting_date = date(values[1]).then(|| values[1].to_owned());
-            classify(&values, &mut row);
-        } else if header.iter().eq(HEADERS)
-            && let Some(fields) = repair_extra_columns(&record)
-        {
-            let values: Vec<_> = fields.iter().map(String::as_str).collect();
-            row.posting_date = date(values[1]).then(|| values[1].to_owned());
-            classify(&values, &mut row);
-            if row.disposition != "malformed" && row.disposition != "unsupported" {
-                row.repaired = Some(fields);
-            }
-        }
-        observations.push(row);
+            classify(&values)
+        } else if standard && let Some(fields) = repair_extra_columns(&record) {
+            classify(&fields.iter().map(String::as_str).collect::<Vec<_>>())
+        } else {
+            Err("Unexpected number of columns.")
+        };
+        rows.push(match row {
+            Ok(row) => row,
+            Err(reason) => Row::Unreadable {
+                record: number,
+                reason,
+                line: line(),
+            },
+        });
     }
-    // Quarantine every occurrence, not just the second one, of a repeated identity.
-    let mut counts = HashMap::new();
-    for row in &observations {
-        if let Some(p) = &row.purchase {
-            *counts.entry(p.reference.clone()).or_insert(0) += 1;
-        }
+    Ok(rows)
+}
+
+fn classify(v: &[&str]) -> std::result::Result<Row, &'static str> {
+    if v[10] == "PENDING" {
+        return Ok(Row::Skipped);
     }
-    for row in &mut observations {
-        if row
-            .purchase
-            .as_ref()
-            .is_some_and(|p| counts[&p.reference] > 1)
-        {
-            row.disposition = "duplicate_reference";
-            row.reason = Some("Repeated purchase reference in this file; identity needs review.");
-            row.purchase = None;
-        }
+    if v[9] == "PY" {
+        return Ok(Row::Skipped);
     }
-    Ok(observations)
+    if !date(v[0])
+        || !date(v[1])
+        || pennies(v[2]).is_none()
+        || !matches!(v[8], "DBIT" | "CRDT")
+        || !matches!(v[9], "PR" | "FE" | "" | "null")
+        || v[10] != "BILLED"
+        || !matches!(v[12], "true" | "false")
+        || v[3].trim().is_empty()
+    {
+        return Err("Invalid date, amount, or export field value.");
+    }
+    if v[11].len() != 3 || !v[11].bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err("Unsupported original transaction currency code.");
+    }
+    let reference = v[7].trim();
+    if reference.is_empty() || reference.eq_ignore_ascii_case("null") {
+        return Err("Transaction has no reference number.");
+    }
+    let credit = v[8] == "CRDT";
+    let amount = pennies(v[2]).unwrap();
+    Ok(Row::Transaction(Transaction {
+        reference: reference.to_owned(),
+        kind: if v[9] == "FE" {
+            "fee"
+        } else if credit {
+            "credit"
+        } else {
+            "purchase"
+        },
+        transaction_date: v[0].into(),
+        posting_date: v[1].into(),
+        amount_pence: if credit { -amount } else { amount },
+        merchant: v[3].into(),
+        card: v[13].into(),
+        original_currency: v[11].into(),
+    }))
 }
 
 /// Like monzo-cli, fold surplus middle fields into Merchant, retaining the final
@@ -194,71 +218,56 @@ fn repair_extra_columns(record: &csv::StringRecord) -> Option<Vec<String>> {
     Some(fields)
 }
 
-pub(crate) fn repaired_csv(records: &[Vec<String>]) -> Result<Vec<u8>> {
-    let mut writer = csv::Writer::from_writer(Vec::new());
-    writer.write_record(HEADERS).map_err(|_| Error::Worker)?;
-    for record in records {
-        writer.write_record(record).map_err(|_| Error::Worker)?;
-    }
-    writer.into_inner().map_err(|_| Error::Worker)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn classify(v: &[&str], row: &mut Observation) {
-    row.reason = Some("Invalid date, amount, or export field value.");
-    let posting = v[1].is_empty() || v[1] == "null";
-    if !date(v[0])
-        || (!posting && !date(v[1]))
-        || pennies(v[2]).is_none()
-        || !matches!(v[8], "DBIT" | "CRDT")
-        || !matches!(v[9], "PR" | "PY" | "FE" | "" | "null")
-        || !matches!(v[10], "BILLED" | "PENDING")
-        || !matches!(v[12], "true" | "false")
-        || v[3].trim().is_empty()
-    {
-        return;
+    const HEADER: &str = "Transaction Date,Posting Date,Billing Amount,Merchant,Merchant City,Merchant State,Merchant Postcode,Reference Number,Debit or Credit,SICMCC Code,Status,Transaction Currency,Additional Card Holder,Card Used\n";
+
+    fn rows(body: &str) -> Vec<Row> {
+        parse(format!("{HEADER}{body}").as_bytes()).unwrap()
     }
-    if v[11].len() != 3 || !v[11].bytes().all(|b| b.is_ascii_uppercase()) {
-        row.disposition = "unsupported";
-        row.reason = Some("Unsupported original transaction currency code.");
-        return;
+
+    #[test]
+    fn classifies_purchases_credits_fees_and_skips_pending_and_payments() {
+        let parsed = rows(concat!(
+            "2026-10-01,2026-10-02,12.34,SHOP,CITY,GBR,PC,0001,DBIT,PR,BILLED,GBP,false,1234\n",
+            "2026-10-01,2026-10-02,5.00,SHOP,CITY,GBR,PC,0002,CRDT,PR,BILLED,GBP,false,1234\n",
+            "2026-10-01,2026-10-02,1.50,FEE,CITY,GBR,PC,0003,DBIT,FE,BILLED,GBP,false,1234\n",
+            "2026-10-01,,9.99,SHOP,CITY,GBR,PC,,DBIT,PR,PENDING,GBP,false,1234\n",
+            "2026-10-01,2026-10-02,100.00,PAYMENT,CITY,GBR,PC,0004,CRDT,PY,BILLED,GBP,false,1234\n",
+            "2026-10-01,2026-10-02,7.00,SHOP,CITY,GBR,PC,,DBIT,PR,BILLED,GBP,false,1234\n",
+        ));
+        let Row::Transaction(purchase) = &parsed[0] else {
+            panic!()
+        };
+        assert_eq!((purchase.kind, purchase.amount_pence), ("purchase", 1234));
+        let Row::Transaction(credit) = &parsed[1] else {
+            panic!()
+        };
+        assert_eq!((credit.kind, credit.amount_pence), ("credit", -500));
+        let Row::Transaction(fee) = &parsed[2] else {
+            panic!()
+        };
+        assert_eq!((fee.kind, fee.amount_pence), ("fee", 150));
+        assert!(matches!(parsed[3], Row::Skipped));
+        assert!(matches!(parsed[4], Row::Skipped));
+        assert!(matches!(parsed[5], Row::Unreadable { record: 7, .. }));
     }
-    let exception = if v[10] == "PENDING" {
-        Some(("pending", "Pending transaction; not a billed purchase."))
-    } else if v[9] == "PY" {
-        Some(("payment", "Credit-card payment; not a purchase."))
-    } else if v[9] == "FE" {
-        Some(("fee", "Fee requires a later handling decision."))
-    } else if v[8] == "CRDT" {
-        Some((
-            "credit",
-            "Credit/refund requires a later handling decision.",
-        ))
-    } else if v[9] != "PR" {
-        Some(("unsupported", "Unrecognised purchase classification."))
-    } else if posting {
-        Some(("malformed", "Billed purchase has no posting date."))
-    } else if v[7].trim().is_empty() || v[7].trim().eq_ignore_ascii_case("null") {
-        Some((
-            "missing_reference",
-            "Purchase has no reference; identity needs review.",
-        ))
-    } else {
-        None
-    };
-    if let Some((kind, reason)) = exception {
-        row.disposition = kind;
-        row.reason = Some(reason);
-        return;
+
+    #[test]
+    fn repairs_extra_unquoted_merchant_columns() {
+        let parsed = rows(
+            "2026-10-01,2026-10-02,12.34,SHOP,EXTRA,CITY,GBR,PC,0001,DBIT,PR,BILLED,GBP,false,1234\n",
+        );
+        let Row::Transaction(t) = &parsed[0] else {
+            panic!()
+        };
+        assert_eq!(t.merchant, "SHOP EXTRA");
     }
-    row.disposition = "purchase";
-    row.reason = None;
-    row.purchase = Some(Purchase {
-        reference: v[7].trim().to_owned(),
-        transaction_date: v[0].into(),
-        posting_date: v[1].into(),
-        amount_pence: pennies(v[2]).unwrap(),
-        merchant: v[3].into(),
-        card_used: v[13].into(),
-        original_currency: v[11].into(),
-    });
+
+    #[test]
+    fn rejects_files_without_the_virgin_header() {
+        assert!(parse(b"a,b\n1,2\n").is_err());
+    }
 }

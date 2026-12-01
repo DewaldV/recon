@@ -1,7 +1,7 @@
 # Phase 1: Offline import and review
 
 Historical plan. Current operation is documented in the
-[workflow guide](single-queue-workflow.md).
+[workflow guide](workflow.md).
 
 ## Outcome
 

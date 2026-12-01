@@ -1,27 +1,23 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Import your Virgin CSV</h1>
-<p>Upload the original export. Known purchases are recognised across overlapping files; your choices are preserved. Recognised extra-column errors are repaired using the monzo-cli convention and listed in the import results. Re-uploading a previous file retries repairable unresolved rows.</p>
-{% if let Some(date) = start_date %}<p class="notice">Recon starts with posting dates on or after <strong>{{ date }}</strong>. Earlier purchases belong to historical reconciliation and are automatically excluded, including on future imports.</p>{% endif %}
+<h1>Import a Virgin CSV</h1>
+<p>Upload the original export. Recon adds transactions it hasn't seen before and skips the rest, so importing the same or an overlapping file again is safe.</p>
 <section class="panel">
 <form action="/imports" method="post" enctype="multipart/form-data">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label for="file">Original CSV (UTF-8, at most 10 MiB)</label>
   <input id="file" type="file" name="file" accept=".csv,text/csv" required>
-  <p class="muted">Billing amounts are treated as GBP; the original transaction currency is preserved. Full exports include historical purchases, not just outstanding spending.</p>
+  <p class="muted">Purchases, fees and credits are imported. Pending transactions and card payments are skipped; pending ones come in once billed.</p>
+  <label><input type="checkbox" name="done"> This is old, already-settled history: mark its new transactions as done</label>
+  <p class="muted">Use this for an export of work that was reconciled before Recon or outside it. Recon won't fund those transactions, but they still count in budgets. Transactions Recon already has are left as they are.</p>
   <button type="submit">Import CSV</button>
 </form>
 </section>
+<p>{% if count == 0 %}No transactions yet.{% else %}{{ count }} transactions stored. <a href="/review">Review them</a>.{% endif %}</p>
 <details class="panel"><summary>Share directly from Android</summary>
   <p>Open Recon in Chrome on your phone with Tailscale connected. In Chrome’s menu, choose <strong>Install app</strong> (or <strong>Add to home screen → Install</strong>). Then export your CSV in Virgin and choose <strong>Share → Recon</strong>.</p>
   <p id="pwa-status" role="status">Preparing Android sharing…</p>
   <p>Shared files stay on this device through sign-in until you import or discard them. Pending files expire after 24 hours and are removed when you next use sharing.</p>
   <a href="/share">Open pending shared files</a>
-</details>
-<h2>Recent imports</h2>
-<ul>{% for (id, filename) in imports %}<li><a href="/imports/{{ id }}">{{ filename }}</a> <span class="muted">#{{ id }}</span></li>{% else %}<li>No imports yet.</li>{% endfor %}</ul>
-<details class="panel"><summary>One-time historical decisions</summary>
-  <p>Prepare a read-only export with <code>Reference,Account,Category,Description,Paid,Reason</code>. Verify each reference against the original Virgin export; rows without verified matches must be resolved first. Up to 100 purchases per file. Paid uses Yes/No; No is not proof of outstanding funding.</p>
-  <form method="post" action="/history/import" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Historical CSV <input name="file" type="file" accept=".csv,text/csv" required></label><button>Preview historical decisions</button></form>
 </details>
 {% endblock %}

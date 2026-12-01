@@ -202,458 +202,6 @@ async fn budgets_configure_both_accounts_render_period_spending_and_reject_stale
     }
 }
 
-#[tokio::test]
-async fn settings_save_rejects_stale_edits_and_tokens_and_invalidates_old_run_forms() {
-    let (directory, app, cookie, csrf) = app().await;
-    let db = rusqlite::Connection::open(directory.path().join("recon.sqlite3")).unwrap();
-    let revision: i64 = db
-        .query_row("SELECT revision FROM review_revision WHERE id=1", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let fields = format!(
-        "csrf={csrf}&version=0&personal_account=acc_saved&personal_pot=pot_saved&joint_account=&joint_pot="
-    );
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/settings",
-            &cookie,
-            fields.clone(),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(response.headers()["location"], "/settings?saved=true");
-    let html = text(
-        app.clone()
-            .oneshot(request(
-                "GET",
-                "/settings?saved=true",
-                &cookie,
-                "",
-                "text/html",
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("value=\"acc_saved\"") && html.contains("value=\"pot_saved\""));
-    assert!(!html.contains("name=\"token\""));
-    assert_eq!(
-        app.clone()
-            .oneshot(request(
-                "POST",
-                "/settings",
-                &cookie,
-                fields.clone(),
-                "application/x-www-form-urlencoded"
-            ))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
-    let token = "synthetic-credential-never-saved";
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/settings",
-            &cookie,
-            format!("{fields}&token={token}"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(!text(response).await.contains(token));
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/runs/start",
-            &cookie,
-            format!("csrf={csrf}&revision={revision}&token={token}"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert!(!text(response).await.contains(token));
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/runs/start",
-            &cookie,
-            format!("csrf={csrf}&revision={revision}&token={token}&personal_account=acc_override"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(!text(response).await.contains(token));
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM destination_settings", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM recon_runs", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    let bytes = std::fs::read(directory.path().join("recon.sqlite3")).unwrap();
-    assert!(!bytes.windows(token.len()).any(|w| w == token.as_bytes()));
-}
-
-#[tokio::test]
-async fn import_page_reports_auto_repairs_and_escapes_original_and_parsed_fields() {
-    let (_directory, app, cookie, csrf) = app().await;
-    upload(
-        &app,
-        &cookie,
-        &csrf,
-        &FIRST.replace("SYNTHETIC SHOP", "<script>shop</script>, TOWN"),
-    )
-    .await;
-    let response = app
-        .clone()
-        .oneshot(request("GET", "/imports/1", &cookie, "", "text/html"))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let html = text(response).await;
-    assert!(html.contains("2 automatic CSV repairs"));
-    assert!(html.contains("monzo-vcc-extra-columns-v1"));
-    assert!(html.contains("Original source (excerpt):"));
-    assert!(html.contains("Parsed fields:"));
-    assert!(html.contains("&lt;script&gt;shop") || html.contains("&#60;script&#62;shop"));
-    assert!(!html.contains("<script>shop</script>"));
-}
-
-#[tokio::test]
-async fn rule_picker_prefills_current_and_disabled_rules_and_returns_to_selection() {
-    let (_directory, app, cookie, csrf) = app().await;
-    upload(&app, &cookie, &csrf, FIRST).await;
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", "/rules", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("id=\"rule-merchant\""));
-    assert!(html.contains("value=\"SYNTHETIC SHOP\""));
-    assert!(html.contains("value=\"0000\""));
-    assert!(!html.contains("id=\"account-rule-editor\""));
-    let selection = "/rules?merchant=SYNTHETIC%20SHOP&card=0000&account=joint";
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", selection, &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("value=\"joint\" selected"));
-    assert!(html.contains("used for this merchant"));
-    let return_to =
-        serde_urlencoded::to_string([("return_to", "/rules?merchant=SYNTHETIC%20SHOP&card=0000")])
-            .unwrap();
-    let response = app.clone().oneshot(request("POST","/review/stage",&cookie,format!("csrf={csrf}&action=account_rule&merchant=SYNTHETIC+SHOP&card=0000&account=joint&{return_to}"),"application/x-www-form-urlencoded")).await.unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let preview = response.headers()["location"].to_str().unwrap();
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", preview, &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("2 matching purchases · 2 effective decisions change"));
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            &format!("{preview}/commit"),
-            &cookie,
-            format!("csrf={csrf}"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(
-        response.headers()["location"],
-        "/rules?merchant=SYNTHETIC+SHOP&card=0000"
-    );
-    let html = text(
-        app.clone()
-            .oneshot(request(
-                "GET",
-                "/rules?merchant=SYNTHETIC+SHOP&card=0000&account=personal",
-                &cookie,
-                "",
-                "text/html",
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("Edit rule · version 1"));
-    assert!(
-        html.contains("value=\"joint\" selected"),
-        "existing choice beats contextual suggestion"
-    );
-    stage_and_confirm(
-        &app,
-        &cookie,
-        &csrf,
-        "action=account_rule&merchant=SYNTHETIC+SHOP&card=0000&account=",
-    )
-    .await;
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", selection, &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("value=\"\" selected>Disable this rule"));
-    for path in [
-        "/rules?merchant=Unknown",
-        "/rules?merchant=SYNTHETIC+SHOP&card=unknown",
-    ] {
-        assert_eq!(
-            app.clone()
-                .oneshot(request("GET", path, &cookie, "", "text/html"))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
-    }
-}
-
-#[tokio::test]
-async fn execution_edit_and_history_routes_reject_untrusted_requests_without_echoing_credentials() {
-    let (directory, app, cookie, csrf) = app().await;
-    let token = "synthetic-private-credential";
-    let forms = [
-        ("/review/accounts", "account_1=joint&original_1=&signature_1=stale".into()),
-        ("/runs/start", format!("revision=0&token={token}")),
-        ("/settings", "version=0&personal_account=acc_test&personal_pot=pot_test&joint_account=&joint_pot=".into()),
-        ("/runs/1/resume", format!("token={token}")),
-        ("/review/1/edit", "signature=stale&return_to=%2Freview&account=personal&category=Shopping&description=Test&action=stage".into()),
-    ];
-    for (path, fields) in forms {
-        for protection in ["session", "origin", "csrf"] {
-            let mut req = request(
-                "POST",
-                path,
-                if protection == "session" { "" } else { &cookie },
-                format!(
-                    "csrf={}&{fields}",
-                    if protection == "csrf" { "wrong" } else { &csrf }
-                ),
-                "application/x-www-form-urlencoded",
-            );
-            if protection == "origin" {
-                req.headers_mut().remove("origin");
-            }
-            let response = app.clone().oneshot(req).await.unwrap();
-            assert_eq!(
-                response.status(),
-                if protection == "csrf" {
-                    StatusCode::BAD_REQUEST
-                } else if protection == "session" {
-                    StatusCode::UNAUTHORIZED
-                } else {
-                    StatusCode::FORBIDDEN
-                },
-                "{path}: {protection}"
-            );
-            assert!(!text(response).await.contains(token));
-        }
-    }
-    for protection in ["session", "origin", "csrf"] {
-        let mut req = request(
-            "POST",
-            "/history/import",
-            if protection == "session" { "" } else { &cookie },
-            multipart(
-                if protection == "csrf" { "wrong" } else { &csrf },
-                "Reference,Account,Category,Description,Paid,Reason\n",
-            ),
-            "multipart/form-data; boundary=boundary",
-        );
-        if protection == "origin" {
-            req.headers_mut().remove("origin");
-        }
-        let response = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(
-            response.status(),
-            if protection == "csrf" {
-                StatusCode::BAD_REQUEST
-            } else if protection == "session" {
-                StatusCode::UNAUTHORIZED
-            } else {
-                StatusCode::FORBIDDEN
-            }
-        );
-    }
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/runs/start",
-            &cookie,
-            format!("csrf={csrf}&revision=-1&token={token}"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert!(!text(response).await.contains(token));
-    let db = rusqlite::Connection::open(directory.path().join("recon.sqlite3")).unwrap();
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM recon_runs", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM historical_sources", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-}
-
-#[tokio::test]
-async fn page_account_form_saves_mixed_choices_atomically_with_htmx_and_plain_forms() {
-    let (_directory, app, cookie, csrf) = app().await;
-    upload(&app, &cookie, &csrf, FIRST).await;
-    let page = text(
-        app.clone()
-            .oneshot(request(
-                "GET",
-                "/review?account=unset",
-                &cookie,
-                "",
-                "text/html",
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
-    let signature = |id: i64| {
-        page.split(&format!("name=\"signature_{id}\" value=\""))
-            .nth(1)
-            .unwrap()
-            .split('"')
-            .next()
-            .unwrap()
-            .to_owned()
-    };
-    let fields = format!(
-        "csrf={csrf}&account_1=personal&original_1=&signature_1={}&account_2=joint&original_2=&signature_2={}",
-        signature(1),
-        signature(2)
-    );
-    let mut req = request(
-        "POST",
-        "/review/accounts?account=unset",
-        &cookie,
-        fields.clone(),
-        "application/x-www-form-urlencoded",
-    );
-    req.headers_mut()
-        .insert("hx-request", "true".parse().unwrap());
-    let response = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let html = text(response).await;
-    assert!(html.contains("Saved 2 account choices."));
-    assert!(html.contains("0 distinct purchases"));
-    assert!(!html.contains("id=\"review-1\""));
-    // Reusing the submitted page cannot overwrite the newer decisions.
-    assert_eq!(
-        app.clone()
-            .oneshot(request(
-                "POST",
-                "/review/accounts",
-                &cookie,
-                fields,
-                "application/x-www-form-urlencoded"
-            ))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
-    let page = text(
-        app.clone()
-            .oneshot(request("GET", "/review", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    let signature = page
-        .split("name=\"signature_1\" value=\"")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap();
-    let fields = format!("csrf={csrf}&account_1=joint&original_1=personal&signature_1={signature}");
-    assert_eq!(
-        app.clone()
-            .oneshot(request(
-                "POST",
-                "/review/accounts?account=invalid",
-                &cookie,
-                fields.clone(),
-                "application/x-www-form-urlencoded"
-            ))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/review/accounts?view=all",
-            &cookie,
-            fields,
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert!(
-        response.headers()["location"]
-            .to_str()
-            .unwrap()
-            .contains("view=all")
-    );
-    let page = text(
-        app.clone()
-            .oneshot(request("GET", "/review", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(page.contains("name=\"original_1\" value=\"joint\""));
-    assert!(page.contains("name=\"original_2\" value=\"joint\""));
-}
-
 fn request(
     method: &str,
     path: &str,
@@ -748,78 +296,59 @@ async fn upload(app: &Router, cookie: &str, csrf: &str, file: &str) -> Response 
         .unwrap()
 }
 
+const FORM: &str = "application/x-www-form-urlencoded";
+
+async fn get(app: &Router, cookie: &str, path: &str) -> String {
+    text(
+        app.clone()
+            .oneshot(request("GET", path, cookie, "", "text/html"))
+            .await
+            .unwrap(),
+    )
+    .await
+}
+
+async fn post(app: &Router, cookie: &str, path: &str, body: String) -> Response {
+    app.clone()
+        .oneshot(request("POST", path, cookie, body, FORM))
+        .await
+        .unwrap()
+}
+
+fn version(html: &str, id: i64) -> String {
+    html.split(&format!("action=\"/review/{id}?"))
+        .nth(1)
+        .unwrap()
+        .split("name=\"version\" value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
 #[tokio::test]
-async fn upload_review_fragments_and_normal_form_fallback() {
+async fn upload_redirects_to_review_with_the_result_and_reimporting_is_safe() {
     let (_directory, app, cookie, csrf) = app().await;
     let response = upload(&app, &cookie, &csrf, FIRST).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let location = response.headers()["location"].to_str().unwrap().to_owned();
-    let response = app
-        .clone()
-        .oneshot(request("GET", &location, &cookie, "", "text/html"))
-        .await
-        .unwrap();
-    let html = text(response).await;
-    assert!(html.contains("3 source records"));
-    assert!(html.contains("View import results and exceptions"));
-    let summary = text(
-        app.clone()
-            .oneshot(request("GET", "/imports/1", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(summary.contains("missing_reference"));
-    let response = app
-        .clone()
-        .oneshot(request("GET", "/review", &cookie, "", "text/html"))
-        .await
-        .unwrap();
-    let html = text(response).await;
-    assert!(html.contains("2 distinct purchases"));
-    assert!(html.contains("<!doctype html>"));
-    let mut edit = request(
-        "POST",
-        "/review/1/account",
-        &cookie,
-        format!("csrf={csrf}&version=0&account=personal&page=1"),
-        "application/x-www-form-urlencoded",
-    );
-    edit.headers_mut()
-        .insert("hx-request", "true".parse().unwrap());
-    let response = app.clone().oneshot(edit).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let html = text(response).await;
-    assert!(html.starts_with("<section id=\"review-workspace\""));
-    assert!(!html.contains("<!doctype html>"));
-    assert!(html.contains("value=\"personal\" selected"));
-    assert!(html.contains("name=\"pick_1_1\""));
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/review/1/account",
-            &cookie,
-            format!("csrf={csrf}&version=0&account=joint"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/review/1/account",
-            &cookie,
-            format!("csrf={csrf}&version=1&account=joint"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(location.starts_with("/review?import="));
+    let html = get(&app, &cookie, &location).await;
+    assert!(html.contains("Import complete"));
+    assert!(html.contains("<strong>2</strong> new"));
+    assert!(html.contains("1 could not be read"));
+    assert!(html.contains("Transaction has no reference number."));
     let response = upload(&app, &cookie, &csrf, FIRST).await;
-    assert_eq!(response.headers()["location"], location);
+    let location = response.headers()["location"].to_str().unwrap().to_owned();
+    let html = get(&app, &cookie, &location).await;
+    assert!(html.contains("<strong>0</strong> new · 2 already known"));
+    assert!(
+        get(&app, &cookie, "/")
+            .await
+            .contains("2 transactions stored")
+    );
 }
 
 #[tokio::test]
@@ -847,66 +376,45 @@ async fn host_origin_authentication_and_csrf_are_required() {
             StatusCode::FORBIDDEN
         );
     }
-    let mut req = request(
-        "POST",
-        "/imports",
-        &cookie,
-        multipart(&csrf, FIRST),
-        "multipart/form-data; boundary=boundary",
-    );
-    req.headers_mut().remove("origin");
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN
-    );
     assert_eq!(
         upload(&app, &cookie, "bad", FIRST).await.status(),
         StatusCode::BAD_REQUEST
     );
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/session",
-            "",
-            "token=bad",
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", "/", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("No imports yet"));
     upload(&app, &cookie, &csrf, FIRST).await;
-    for form in [
-        "csrf=bad&version=0&account=joint",
-        "version=0&account=joint",
+    for (path, body) in [
+        ("/review/1", "csrf=bad&version=1&account=joint&category=x"),
+        ("/review/bulk", "csrf=bad&ids=1&handling=ignored"),
+        (
+            "/transactions/1",
+            "csrf=bad&version=1&account=&category=&description=&handling=open&back=",
+        ),
+        ("/run", "csrf=bad&plan=x&token=t"),
+        ("/transfers/abc/retry", "csrf=bad&token=t"),
+        ("/transfers/abc/cancel", "csrf=bad&token=t"),
+        ("/merchants", "csrf=bad&merchant=a&category=b&description=c"),
+        ("/rules", "csrf=bad&merchant=a&card=&account=joint"),
     ] {
         assert!(
-            app.clone()
-                .oneshot(request(
-                    "POST",
-                    "/review/1/account",
-                    &cookie,
-                    form,
-                    "application/x-www-form-urlencoded"
-                ))
+            post(&app, &cookie, path, body.into())
                 .await
-                .unwrap()
                 .status()
-                .is_client_error()
+                .is_client_error(),
+            "{path}"
+        );
+        assert_eq!(
+            post(&app, "", path, body.replace("bad", &csrf))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED,
+            "{path}"
         );
     }
+    let html = get(&app, &cookie, "/review?status=all").await;
+    assert!(html.contains("Needs review (2)"));
 }
 
 #[tokio::test]
-async fn imported_html_and_filenames_are_escaped_and_security_headers_present() {
+async fn imported_html_is_escaped_and_security_headers_present() {
     let (_directory, app, cookie, csrf) = app().await;
     let evil = FIRST.replace(
         "SYNTHETIC SHOP",
@@ -947,14 +455,11 @@ async fn oversized_upload_is_rejected_without_import() {
     )
     .await;
     assert!(response.status().is_client_error());
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", "/", &cookie, "", "text/html"))
+    assert!(
+        get(&app, &cookie, "/")
             .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("No imports yet"));
+            .contains("No transactions yet")
+    );
 }
 
 #[tokio::test]
@@ -974,655 +479,365 @@ async fn pagination_fragments_and_not_found() {
     let html = text(app.clone().oneshot(req).await.unwrap()).await;
     assert!(!html.contains("<!doctype html>"));
     assert!(html.contains("Page 2 of 2"));
-    assert_eq!(html.matches("<tr id=\"review-").count(), 1);
-    let response = app
-        .clone()
-        .oneshot(request("GET", "/imports/999", &cookie, "", "text/html"))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn startup_landing_has_no_secrets_or_financial_data() {
-    let (_directory, app, _cookie, _csrf) = app().await;
-    let response = app
-        .oneshot(request("GET", "/start", "", "", "text/html"))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let html = text(response).await;
-    assert!(!html.contains("SYNTHETIC"));
-    assert!(!html.contains("csrf"));
-    assert!(html.contains("/assets/app.js"));
-}
-
-#[tokio::test]
-async fn old_purchase_bookmarks_redirect_to_the_single_review_workspace() {
-    let (_directory, app, cookie, _csrf) = app().await;
-    let response = app
-        .clone()
-        .oneshot(request(
-            "GET",
-            "/purchases?page=2",
-            &cookie,
-            "",
-            "text/html",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
-    let location = response.headers()["location"].to_str().unwrap();
-    assert!(location.starts_with("/review?"));
-    assert!(location.contains("page=2"));
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", "/review", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(!html.contains("Allocations"));
-    assert!(!html.contains("href=\"/purchases"));
-    assert!(html.contains("id=\"review-workspace\""));
-}
-
-#[tokio::test]
-async fn inline_account_edits_refresh_filter_membership_counts_and_bulk_versions() {
-    let (_directory, app, cookie, csrf) = app().await;
-    upload(&app, &cookie, &csrf, FIRST).await;
-    let path = "/review/1/account?q=SYNTHETIC%20SHOP&account=unset&missing=account&import_id=1&view=attention&page=1";
-    let mut req = request(
-        "POST",
-        path,
-        &cookie,
-        format!("csrf={csrf}&version=0&account=personal"),
-        "application/x-www-form-urlencoded",
-    );
-    req.headers_mut()
-        .insert("hx-request", "true".parse().unwrap());
-    let response = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let html = text(response).await;
-    assert!(html.contains("1 distinct purchases"));
-    assert!(html.contains("missing account 1"));
-    assert!(!html.contains("id=\"review-1\""));
-    assert!(html.contains("id=\"review-2\""));
-    assert!(html.contains("form=\"bulk-review\" name=\"pick_2_0\""));
-    assert!(html.contains("q=SYNTHETIC%20SHOP"));
-    assert!(html.contains("import_id=1"));
-    assert!(
-        !html.contains("id=\"bulk-review\""),
-        "unrelated draft controls stay outside the swap"
-    );
-    assert!(html.contains("hx-target=\"#review-workspace\""));
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/review/1/account?q=SYNTHETIC%20SHOP&import_id=1",
-            &cookie,
-            format!("csrf={csrf}&version=1&account=joint"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let location = response.headers()["location"].to_str().unwrap();
-    assert!(location.starts_with("/review?"));
-    assert!(location.contains("q=SYNTHETIC%20SHOP"));
-    assert!(location.contains("import_id=1"));
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", location, &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("name=\"pick_1_2\""));
-    assert!(html.contains("value=\"joint\" selected"));
-}
-
-#[tokio::test]
-async fn invalid_return_filters_cannot_commit_an_inline_edit() {
-    let (_directory, app, cookie, csrf) = app().await;
-    upload(&app, &cookie, &csrf, FIRST).await;
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/review/1/account?account=invalid",
-            &cookie,
-            format!("csrf={csrf}&version=0&account=personal"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", "/review", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("name=\"pick_1_0\""));
-    assert!(html.contains("missing account 2"));
-}
-
-#[tokio::test]
-async fn merchant_review_preview_commit_filters_and_security() {
-    let (_directory, app, cookie, csrf) = app().await;
-    upload(&app, &cookie, &csrf, FIRST).await;
+    assert_eq!(html.matches("<tr id=\"t-").count(), 1);
     for path in [
-        "/review",
-        "/review?q=&account=&missing=&view=attention&import_id=",
+        "/transactions/999",
+        "/transfers/missing",
+        "/transfers/bad%20id",
     ] {
         let response = app
             .clone()
             .oneshot(request("GET", path, &cookie, "", "text/html"))
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let html = text(response).await;
-        assert!(html.contains("2 distinct purchases"));
-        assert!(html.contains("confirm what still needs funding"));
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
     }
-    assert_eq!(
-        app.clone()
-            .oneshot(request("GET", "/review", "", "", "text/html"))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        app.clone()
-            .oneshot(request(
-                "POST",
-                "/review/stage",
-                &cookie,
-                "csrf=bad&action=default&merchant=Test",
-                "application/x-www-form-urlencoded"
-            ))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    let response=app.clone().oneshot(request("POST","/review/stage",&cookie,format!("csrf={csrf}&action=default&merchant=SYNTHETIC+SHOP&category=Shopping&description=%3Cscript%3Etest%3C%2Fscript%3E"),"application/x-www-form-urlencoded")).await.unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let location = response.headers()["location"].to_str().unwrap().to_owned();
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", &location, &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("2 potentially affected purchases"));
-    assert!(!html.contains("<script>test</script>"));
     let response = app
         .clone()
         .oneshot(request(
-            "POST",
-            &format!("{location}/commit"),
-            &cookie,
-            format!("csrf={csrf}&allow_categories=on"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let html = text(
-        app.clone()
-            .oneshot(request(
-                "GET",
-                "/review?missing=category",
-                &cookie,
-                "",
-                "text/html",
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("0 distinct purchases"));
-    assert_eq!(
-        app.clone()
-            .oneshot(request(
-                "POST",
-                &format!("{location}/commit"),
-                &cookie,
-                format!("csrf={csrf}"),
-                "application/x-www-form-urlencoded"
-            ))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
-    let catalogue = "Merchant,Category,Description\nSYNTHETIC SHOP,Shopping,First\n synthetic shop ,Shopping,Second\n";
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/review/catalogue",
-            &cookie,
-            multipart(&csrf, catalogue),
-            "multipart/form-data; boundary=boundary",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let location = response.headers()["location"].to_str().unwrap().to_owned();
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", &location, &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("Conflict: explicitly select"));
-    assert_eq!(
-        app.clone()
-            .oneshot(request(
-                "POST",
-                &format!("{location}/commit"),
-                &cookie,
-                format!("csrf={csrf}&record_2=on&record_3=on"),
-                "application/x-www-form-urlencoded"
-            ))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        app.clone()
-            .oneshot(request(
-                "POST",
-                &format!("{location}/commit"),
-                &cookie,
-                format!("csrf={csrf}&record_3=on"),
-                "application/x-www-form-urlencoded"
-            ))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::SEE_OTHER
-    );
-}
-
-#[tokio::test]
-async fn bulk_review_http_stale_preview_and_selection_bounds() {
-    let (_directory, app, cookie, csrf) = app().await;
-    upload(&app, &cookie, &csrf, FIRST).await;
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/review/stage",
-            &cookie,
-            format!("csrf={csrf}&action=accounts&account=joint&pick_1_0=on&pick_2_0=on"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let location = response.headers()["location"].to_str().unwrap().to_owned();
-    app.clone()
-        .oneshot(request(
-            "POST",
-            "/review/2/account",
-            &cookie,
-            format!("csrf={csrf}&version=0&account=personal"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        app.clone()
-            .oneshot(request(
-                "POST",
-                &format!("{location}/commit"),
-                &cookie,
-                format!("csrf={csrf}"),
-                "application/x-www-form-urlencoded"
-            ))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
-    let html = text(
-        app.clone()
-            .oneshot(request(
-                "GET",
-                "/review?account=unset",
-                &cookie,
-                "",
-                "text/html",
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("1 distinct purchases"));
-    assert_eq!(
-        app.clone()
-            .oneshot(request(
-                "POST",
-                "/review/stage",
-                &cookie,
-                format!("csrf={csrf}&action=accounts&account=joint"),
-                "application/x-www-form-urlencoded"
-            ))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    for path in [
-        "/review/stage",
-        "/review/catalogue",
-        "/review/previews/invalid/commit",
-    ] {
-        let mut req = request(
-            "POST",
-            path,
+            "GET",
+            "/review?status=bogus",
             &cookie,
             "",
-            "application/x-www-form-urlencoded",
-        );
-        req.headers_mut().remove("origin");
-        assert_eq!(
-            app.clone().oneshot(req).await.unwrap().status(),
-            StatusCode::FORBIDDEN
-        );
-    }
-}
-
-async fn stage_and_confirm(app: &Router, cookie: &str, csrf: &str, fields: &str) -> String {
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/review/stage",
-            cookie,
-            format!("csrf={csrf}&{fields}"),
-            "application/x-www-form-urlencoded",
+            "text/html",
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let location = response.headers()["location"].to_str().unwrap().to_owned();
-    let preview = app
-        .clone()
-        .oneshot(request("GET", &location, cookie, "", "text/html"))
-        .await
-        .unwrap();
-    assert_eq!(preview.status(), StatusCode::OK);
-    let html = text(preview).await;
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            &format!("{location}/commit"),
-            cookie,
-            format!("csrf={csrf}&allow_categories=on"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    html
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
-async fn global_queue_staging_external_handling_totals_and_history_workflow() {
+async fn quick_edits_refresh_the_list_and_ready_totals_and_reject_stale_versions() {
     let (_directory, app, cookie, csrf) = app().await;
     upload(&app, &cookie, &csrf, FIRST).await;
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", "/runs", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("No recon runs yet"));
-    stage_and_confirm(&app,&cookie,&csrf,"action=default&merchant=SYNTHETIC%20SHOP&category=Shopping&description=Synthetic%20purchase").await;
-    stage_and_confirm(
+    let html = get(&app, &cookie, "/review").await;
+    let old = version(&html, 1);
+    let mut req = request(
+        "POST",
+        "/review/1?status=needs_review",
+        &cookie,
+        format!("csrf={csrf}&version={old}&account=personal&category=Shopping"),
+        FORM,
+    );
+    req.headers_mut()
+        .insert("hx-request", "true".parse().unwrap());
+    let html = text(app.clone().oneshot(req).await.unwrap()).await;
+    assert!(!html.contains("<!doctype html>"));
+    assert!(html.contains("Saved SYNTHETIC SHOP · Ready."));
+    assert!(html.contains("£12.34"));
+    assert!(html.contains("Ready (1)"));
+    assert_eq!(html.matches("<tr id=\"t-").count(), 1);
+    let response = post(
         &app,
         &cookie,
-        &csrf,
-        "action=accounts&account=joint&pick_1_0=on&pick_2_0=on",
+        "/review/1",
+        format!("csrf={csrf}&version={old}&account=joint&category=Shopping"),
     )
     .await;
-    stage_and_confirm(&app,&cookie,&csrf,"action=handling&handling=external&pick_1_1=on&reason=Partner%20already%20funded%20the%20pot").await;
-    let page = text(
-        app.clone()
-            .oneshot(request("GET", "/review", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    // Without htmx the form falls back to a redirect.
+    let html = get(&app, &cookie, "/review").await;
+    let response = post(
+        &app,
+        &cookie,
+        "/review/2?status=needs_review&q=shop",
+        format!(
+            "csrf={csrf}&version={}&account=joint&category=",
+            version(&html, 2)
+        ),
     )
     .await;
-    let signature = page
-        .split("name=\"pick_2_1\" value=\"")
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()["location"],
+        "/review?q=shop&status=needs_review&account=&page=1"
+    );
+}
+
+#[tokio::test]
+async fn the_transaction_page_edits_details_and_only_returns_to_review() {
+    let (_directory, app, cookie, csrf) = app().await;
+    upload(&app, &cookie, &csrf, FIRST).await;
+    let html = get(&app, &cookie, "/transactions/1?status=all").await;
+    assert!(html.contains("Reference 00000000000000000000001"));
+    let back = html
+        .split("name=\"back\" value=\"")
         .nth(1)
         .unwrap()
         .split('"')
         .next()
         .unwrap();
-    stage_and_confirm(
-        &app,
-        &cookie,
-        &csrf,
-        &format!("action=stage&pick_2_1={signature}"),
-    )
-    .await;
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", "/run", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("£12.34"));
-    assert!(html.contains("1 source exceptions"));
-    assert!(!html.contains("name=\"token\""));
-    stage_and_confirm(
-        &app,
-        &cookie,
-        &csrf,
-        "action=exception&observation_id=3&reason=Synthetic+non-funding+row",
-    )
-    .await;
-    let ready = text(
-        app.clone()
-            .oneshot(request("GET", "/run", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(ready.contains("Save the account and pot IDs"));
-    assert!(!ready.contains("name=\"token\""));
-    let response=app.clone().oneshot(request("POST","/settings",&cookie,format!("csrf={csrf}&version=0&personal_account=&personal_pot=&joint_account=acc_saved_joint&joint_pot=pot_saved_joint"),"application/x-www-form-urlencoded")).await.unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let ready = text(
-        app.clone()
-            .oneshot(request("GET", "/run", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(ready.contains("Confirm and run recon"));
-    assert!(ready.contains("acc_saved_joint") && ready.contains("pot_saved_joint"));
-    assert!(!ready.contains("name=\"joint_account\"") && !ready.contains("name=\"joint_pot\""));
-    let html = text(
-        app.clone()
-            .oneshot(request(
-                "GET",
-                "/review?view=staged",
-                &cookie,
-                "",
-                "text/html",
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("1 distinct purchases"));
-    assert!(html.contains("id=\"review-2\""));
-    assert!(!html.contains("id=\"review-1\""));
-    assert!(!html.contains("Target recon"));
-    let html = text(
-        app.clone()
-            .oneshot(request(
-                "GET",
-                "/review/1/history",
-                &cookie,
-                "",
-                "text/html",
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("external v1"));
-    assert!(html.contains("Partner already funded the pot"));
-    assert!(html.contains("joint v1"));
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/review/stage",
-            &cookie,
-            format!("csrf={csrf}&action=handling&handling=outstanding&pick_1_1=on&reason=Reopen"),
-            "application/x-www-form-urlencoded",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let preview = stage_and_confirm(&app,&cookie,&csrf,"action=handling&handling=outstanding&pick_1_1=on&reason=Confirmed%20original%20transfer%20was%20reversed&reopen=on").await;
-    assert!(preview.contains("Explicit reopening was requested"));
-    let html = text(
-        app.clone()
-            .oneshot(request("GET", "/run", &cookie, "", "text/html"))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("1 purchases need review"));
-    assert!(!html.contains("name=\"token\""));
-}
-
-#[tokio::test]
-async fn recon_routes_and_handling_mutations_require_authentication_origin_and_csrf() {
-    let (_directory, app, cookie, csrf) = app().await;
-    for path in [
-        "/recons",
-        "/recons/1",
-        "/review/1/history",
-        "/run",
-        "/runs",
-        "/rules",
-        "/merchants",
-        "/settings",
+    assert!(
+        back.starts_with("/review?q=&") && back.contains("status=all"),
+        "{back}"
+    );
+    let form = |back: &str| {
+        serde_urlencoded::to_string([
+            ("csrf", csrf.as_str()),
+            ("version", "1"),
+            ("account", "joint"),
+            ("category", "Groceries"),
+            ("description", "Weekly shop"),
+            ("handling", "open"),
+            ("back", back),
+            ("remember_default", "on"),
+        ])
+        .unwrap()
+    };
+    for evil in [
+        "https://evil.invalid/",
+        "//evil.invalid",
+        "/review?status=bogus",
     ] {
         assert_eq!(
-            app.clone()
-                .oneshot(request("GET", path, "", "", "text/html"))
+            post(&app, &cookie, "/transactions/1", form(evil))
                 .await
-                .unwrap()
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-    }
-    upload(&app, &cookie, &csrf, FIRST).await;
-    for fields in [
-        "csrf=bad&action=create_recon&name=Denied",
-        "action=handling&handling=external&pick_1_0=on&reason=Denied",
-    ] {
-        assert_eq!(
-            app.clone()
-                .oneshot(request(
-                    "POST",
-                    "/review/stage",
-                    &cookie,
-                    fields,
-                    "application/x-www-form-urlencoded"
-                ))
-                .await
-                .unwrap()
                 .status(),
             StatusCode::BAD_REQUEST
         );
     }
-    let mut req = request(
-        "POST",
-        "/review/stage",
-        &cookie,
-        format!("csrf={csrf}&action=handling&handling=external&pick_1_0=on&reason=Denied"),
-        "application/x-www-form-urlencoded",
-    );
-    req.headers_mut()
-        .insert("origin", "https://evil.invalid".parse().unwrap());
+    let response = post(&app, &cookie, "/transactions/1", form("/review?status=all")).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN
+        response.headers()["location"],
+        "/review?q=&status=all&account=&page=1"
     );
-    let html = text(
-        app.clone()
-            .oneshot(request(
-                "GET",
-                "/review/1/history",
-                &cookie,
-                "",
-                "text/html",
-            ))
+    // Remembering the default filled the other purchase from the same merchant.
+    let html = get(&app, &cookie, "/transactions/2").await;
+    assert!(html.contains("value=\"Groceries\""));
+    assert!(
+        get(&app, &cookie, "/merchants")
             .await
-            .unwrap(),
-    )
-    .await;
-    assert!(html.contains("No decisions yet; handling is unknown"));
-    assert_eq!(
-        app.clone()
-            .oneshot(request("GET", "/recons/999", &cookie, "", "text/html"))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
+            .contains("Weekly shop")
     );
 }
 
 #[tokio::test]
-async fn rule_names_reasons_and_history_are_escaped() {
+async fn bulk_changes_apply_to_selected_transactions() {
     let (_directory, app, cookie, csrf) = app().await;
     upload(&app, &cookie, &csrf, FIRST).await;
-    stage_and_confirm(
+    let response = post(
         &app,
         &cookie,
-        &csrf,
-        "action=account_rule&merchant=%3Cscript%3Eevil%3C%2Fscript%3E&account=joint",
+        "/review/bulk?status=all",
+        format!("csrf={csrf}&ids=1&ids=2&account=personal&category=Shopping&handling=keep"),
     )
     .await;
-    stage_and_confirm(
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let html = get(&app, &cookie, "/review").await;
+    assert!(html.contains("Ready (2)") && html.contains("£24.68"));
+    post(
         &app,
         &cookie,
-        &csrf,
-        "action=handling&handling=external&pick_1_0=on&reason=%3Cb%3Enot%20markup%3C%2Fb%3E",
+        "/review/bulk",
+        format!("csrf={csrf}&ids=2&account=keep&category=&handling=external"),
     )
     .await;
-    for path in ["/rules", "/review?view=all", "/review/1/history"] {
-        let html = text(
-            app.clone()
-                .oneshot(request("GET", path, &cookie, "", "text/html"))
-                .await
-                .unwrap(),
+    let html = get(&app, &cookie, "/review").await;
+    assert!(html.contains("Ready (1)") && html.contains("Done (1)"));
+    let response = post(
+        &app,
+        &cookie,
+        "/review/bulk",
+        format!("csrf={csrf}&account=keep&category=&handling=keep"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn run_page_explains_what_is_missing_and_rejects_stale_plans_before_contacting_monzo() {
+    let (_directory, app, cookie, csrf) = app().await;
+    upload(&app, &cookie, &csrf, FIRST).await;
+    let html = get(&app, &cookie, "/run").await;
+    assert!(html.contains("Nothing is ready."));
+    assert!(html.contains("2 transactions still need an account or category"));
+    assert!(!html.contains("Send transfers"));
+    post(
+        &app,
+        &cookie,
+        "/review/bulk",
+        format!("csrf={csrf}&ids=1&ids=2&account=personal&category=Shopping&handling=keep"),
+    )
+    .await;
+    assert!(
+        get(&app, &cookie, "/run")
+            .await
+            .contains("Save the account and pot IDs in Settings.")
+    );
+    let settings = format!(
+        "csrf={csrf}&version=0&personal_account=acc_1&personal_pot=pot_1&joint_account=&joint_pot="
+    );
+    assert_eq!(
+        post(&app, &cookie, "/settings", settings.clone())
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        post(&app, &cookie, "/settings", settings).await.status(),
+        StatusCode::CONFLICT
+    );
+    let html = get(&app, &cookie, "/run").await;
+    assert!(html.contains("Send transfers") && html.contains("acc_1 → pot_1"));
+    let response = post(
+        &app,
+        &cookie,
+        "/run",
+        format!("csrf={csrf}&plan=stale&token=synthetic"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let response = post(&app, &cookie, "/run", format!("csrf={csrf}&plan=x&token=")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        get(&app, &cookie, "/transfers")
+            .await
+            .contains("No transfers yet.")
+    );
+}
+
+#[tokio::test]
+async fn merchants_aliases_and_rules_are_managed_and_escaped() {
+    let (_directory, app, cookie, csrf) = app().await;
+    upload(&app, &cookie, &csrf, FIRST).await;
+    let response = post(
+        &app,
+        &cookie,
+        "/merchants",
+        format!(
+            "csrf={csrf}&merchant=SYNTHETIC+SHOP&category=%3Cb%3EShops%3C%2Fb%3E&description=Things"
+        ),
+    )
+    .await;
+    assert_eq!(response.headers()["location"], "/merchants?notice=saved");
+    let html = get(&app, &cookie, "/merchants?notice=saved").await;
+    assert!(html.contains("Merchant default saved"), "{html}");
+    assert!(
+        !html.contains("<b>Shops")
+            && (html.contains("&lt;b&gt;Shops") || html.contains("&#60;b&#62;Shops"))
+    );
+    let html = get(&app, &cookie, "/merchants").await;
+    assert!(html.contains("name=\"kind\" value=\"alias\""));
+    assert!(html.contains("<option value=\"SYNTHETIC SHOP\">SYNTHETIC SHOP</option>"));
+    let response = post(
+        &app,
+        &cookie,
+        "/merchants",
+        format!("csrf={csrf}&merchant=Synthetic+Shop+Ltd&kind=alias&category=&description=&target=SYNTHETIC+SHOP"),
+    )
+    .await;
+    assert_eq!(response.headers()["location"], "/merchants?notice=alias");
+    let html = get(&app, &cookie, "/merchants").await;
+    assert!(html.contains("name=\"key\" value=\"synthetic shop ltd\">Synthetic Shop Ltd"));
+    // Aliases don't become merchants of their own.
+    assert!(!html.contains("<option value=\"Synthetic Shop Ltd\">"));
+    let html = get(&app, &cookie, "/merchants").await;
+    assert!(html.contains("action=\"/merchants/edit\" id=\"edit-1\""));
+    assert!(html.contains("form=\"edit-1\" name=\"merchant\" value=\"SYNTHETIC SHOP\""));
+    let response = post(
+        &app,
+        &cookie,
+        "/merchants/edit",
+        format!("csrf={csrf}&key=synthetic+shop&merchant=Synthetic+Shop&category=Shopping&description=Updated"),
+    )
+    .await;
+    assert_eq!(response.headers()["location"], "/merchants?notice=updated");
+    assert!(
+        get(&app, &cookie, "/merchants")
+            .await
+            .contains("value=\"Updated\"")
+    );
+    assert_eq!(
+        post(
+            &app,
+            &cookie,
+            "/merchants/edit",
+            "csrf=bad&key=synthetic+shop&merchant=x&category=&description=".to_string()
         )
-        .await;
-        assert!(!html.contains("<script>evil"));
-        assert!(!html.contains("<b>not markup"));
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    for body in [
+        format!("csrf={csrf}&merchant=x&kind=alias&target="),
+        format!("csrf={csrf}&merchant=x&kind=alias&target=missing"),
+        format!("csrf={csrf}&merchant=x&kind=other"),
+    ] {
+        assert_eq!(
+            post(&app, &cookie, "/merchants", body).await.status(),
+            StatusCode::BAD_REQUEST
+        );
     }
+    post(
+        &app,
+        &cookie,
+        "/rules",
+        format!("csrf={csrf}&merchant=SYNTHETIC+SHOP&card=&account=joint"),
+    )
+    .await;
+    let html = get(&app, &cookie, "/rules?merchant=synthetic+shop").await;
+    assert!(html.contains("<option value=\"SYNTHETIC SHOP\" selected>SYNTHETIC SHOP</option>"));
+    assert!(html.contains("<option value=\"0000\">Card 0000</option>"));
+    assert!(html.contains("action=\"/rules/edit\" id=\"rule-1\""));
+    // Aliases aren't offered separately.
+    assert!(!html.contains("<option value=\"Synthetic Shop Ltd\""));
+    let html = get(&app, &cookie, "/rules?saved=true").await;
+    assert!(html.contains("Rule saved.") && html.contains("<span data-view>Joint</span>"));
+    let html = get(&app, &cookie, "/review?status=ready").await;
+    assert!(html.contains("Ready (2)"));
+    let response = post(
+        &app,
+        &cookie,
+        "/rules/edit",
+        format!("csrf={csrf}&key=synthetic+shop&old_card=&merchant=SYNTHETIC+SHOP&card=0000&account=personal"),
+    )
+    .await;
+    assert_eq!(response.headers()["location"], "/rules?saved=true");
+    let html = get(&app, &cookie, "/rules").await;
+    assert!(html.contains("<option value=\"0000\" selected>Card 0000</option>"));
+    assert!(html.contains("<span data-view>Personal</span>"));
+    assert_eq!(
+        post(
+            &app,
+            &cookie,
+            "/rules/edit",
+            format!("csrf={csrf}&key=missing&old_card=&merchant=X&card=&account=joint")
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    post(
+        &app,
+        &cookie,
+        "/rules",
+        format!("csrf={csrf}&merchant=SYNTHETIC+SHOP&card=0000&account="),
+    )
+    .await;
+    assert!(get(&app, &cookie, "/rules").await.contains("No rules yet."));
+}
+
+#[tokio::test]
+async fn importing_with_the_done_box_marks_new_transactions_done() {
+    let (_directory, app, cookie, csrf) = app().await;
+    let body = format!(
+        "--boundary\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--boundary\r\nContent-Disposition: form-data; name=\"done\"\r\n\r\non\r\n--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"old.csv\"\r\nContent-Type: text/csv\r\n\r\n{FIRST}\r\n--boundary--\r\n"
+    );
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/imports",
+            &cookie,
+            body,
+            "multipart/form-data; boundary=boundary",
+        ))
+        .await
+        .unwrap();
+    let location = response.headers()["location"].to_str().unwrap().to_owned();
+    let html = get(&app, &cookie, &location).await;
+    assert!(html.contains("2 marked done"));
+    assert!(html.contains("Done (2)") && html.contains("Needs review (0)"));
+    assert!(!get(&app, &cookie, "/settings").await.contains("ignore"));
 }

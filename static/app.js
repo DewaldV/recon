@@ -37,79 +37,70 @@ document.addEventListener("htmx:afterRequest", event => {
   }
 });
 
-function pendingAccounts() {
-  return [...document.querySelectorAll('[data-page-account]')].filter(select => select.value !== select.dataset.original);
-}
-
 function updateSelection() {
-  const boxes = [...document.querySelectorAll('input[form="bulk-review"]:not(:disabled)')];
+  const boxes = [...document.querySelectorAll('input[form="bulk"]')];
   const count = boxes.filter(box => box.checked).length;
   const label = document.getElementById("selection-count");
-  if (label) label.textContent = `${count} selected on this page`;
+  if (label) label.textContent = `${count} selected`;
   const all = document.getElementById("select-page");
   if (all) { all.checked = count > 0 && count === boxes.length; all.indeterminate = count > 0 && count < boxes.length; }
-  document.querySelectorAll("[data-selection-action]").forEach(button => { button.disabled = count === 0 || pendingAccounts().length > 0; });
-  const save = document.getElementById("save-page-accounts");
-  if (save) save.disabled = pendingAccounts().length === 0;
+  document.querySelectorAll("[data-selection-action]").forEach(button => { button.disabled = count === 0; });
 }
-let lastAccountFocus = null;
 document.addEventListener("change", event => {
-  if (event.target.matches('[data-page-account]')) {
-    lastAccountFocus = event.target.id;
-    const count = pendingAccounts().length;
-    document.getElementById("account-edit-count").textContent = count ? `${count} unsaved account choices on this page` : "No unsaved account changes.";
-  }
   if (event.target.id === "select-page") {
-    document.querySelectorAll('input[form="bulk-review"]:not(:disabled)').forEach(box => { box.checked = event.target.checked; });
+    document.querySelectorAll('input[form="bulk"]').forEach(box => { box.checked = event.target.checked; });
   }
   updateSelection();
 });
-let restoreFocus = null;
-document.addEventListener("htmx:beforeRequest", event => {
-  restoreFocus = event.detail.elt.id === "page-accounts" ? lastAccountFocus : null;
-});
-document.addEventListener("htmx:afterSwap", () => {
-  updateSelection();
-  if (restoreFocus) document.getElementById(restoreFocus)?.focus({ preventScroll: true });
-  restoreFocus = null;
-});
+document.addEventListener("htmx:afterSwap", updateSelection);
 updateSelection();
+// Merchants: show category fields for a new merchant, or the merchant list for an alias.
+const merchantKinds = document.querySelectorAll("[data-merchant-kind]");
+function updateMerchantKind() {
+  const alias = document.querySelector("[data-merchant-kind]:checked")?.value === "alias";
+  document.getElementById("new-merchant").hidden = alias;
+  document.getElementById("alias-merchant").hidden = !alias;
+  document.querySelector("#alias-merchant select").required = alias;
+}
+if (merchantKinds.length) {
+  merchantKinds.forEach(input => input.addEventListener("change", updateMerchantKind));
+  updateMerchantKind();
+}
+// Merchants table: Edit swaps a row's text for its fields, Cancel restores it.
+function editRow(row, editing) {
+  row.querySelectorAll("[data-view]").forEach(node => { node.hidden = editing; });
+  row.querySelectorAll("[data-edit], [data-cancel]").forEach(node => { node.hidden = !editing; });
+  if (editing) {
+    // Rule rows carry only their own merchant; copy the full list from the add form.
+    row.querySelectorAll("[data-merchant-select]").forEach(select => {
+      const current = select.value;
+      const source = document.getElementById("rule-merchant");
+      if (source && select.options.length === 1) {
+        select.replaceChildren(...[...source.options].filter(o => o.value).map(o => new Option(o.text, o.value, o.value === current, o.value === current)));
+        if (select.value !== current) select.prepend(new Option(current, current, true, true));
+      }
+    });
+  } else {
+    row.querySelectorAll("input[data-edit]").forEach(input => { input.value = input.defaultValue; });
+    row.querySelectorAll("select[data-edit]").forEach(select => {
+      [...select.options].forEach(option => { option.selected = option.defaultSelected; });
+    });
+  }
+}
+document.addEventListener("click", event => {
+  const start = event.target.closest("[data-start-edit]");
+  const cancel = event.target.closest("[data-cancel]");
+  if (start) {
+    event.preventDefault();
+    const row = start.closest("[data-edit-row]");
+    editRow(row, true);
+    row.querySelector("input[data-edit], select[data-edit]").focus();
+  } else if (cancel) {
+    editRow(cancel.closest("[data-edit-row]"), false);
+  }
+});
 document.addEventListener("click", event => { if (event.target.closest("[data-back]")) history.back(); });
 document.addEventListener("formdata", event => {
   // The FormData already contains the submission; don't retain credentials in form history.
   event.target.querySelectorAll('input[name="token"]').forEach(input => { input.value = ""; });
 });
-if (document.querySelector("#run-progress[data-refresh=true]")) setTimeout(() => location.reload(), 2000);
-
-const rulePicker = document.getElementById("rule-picker");
-if (rulePicker) {
-  const search = document.getElementById("rule-merchant-search");
-  const merchants = document.getElementById("rule-merchant");
-  const cards = document.getElementById("rule-card");
-  const status = document.getElementById("rule-search-status");
-  const options = [...merchants.options];
-  const normalize = value => value.trim().replace(/\s+/g, " ").toLowerCase();
-  document.getElementById("rule-search-label").hidden = false;
-  status.hidden = false;
-  search.addEventListener("input", () => {
-    const query = normalize(search.value);
-    const selected = merchants.value;
-    const matches = options.filter(option => !option.value || normalize(option.textContent).includes(query));
-    merchants.replaceChildren(...matches);
-    merchants.value = matches.some(option => option.value === selected) ? selected : "";
-    status.textContent = `${matches.length - 1} merchants match`;
-    updateCards();
-  });
-  function updateCards() {
-    const seen = new Set(JSON.parse(merchants.selectedOptions[0]?.dataset.cards || "[]"));
-    [...cards.options].forEach(option => {
-      if (option.value) option.textContent = option.value + (seen.has(option.value) ? " · used for this merchant" : "");
-    });
-  }
-  merchants.addEventListener("change", updateCards);
-  // Editing always applies to the explicitly loaded scope, not an unsubmitted selection.
-  rulePicker.addEventListener("change", () => {
-    const editor = document.getElementById("account-rule-editor");
-    if (editor) editor.hidden = true;
-  });
-}

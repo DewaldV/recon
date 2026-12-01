@@ -1,8 +1,0 @@
-{% extends "base.html" %}
-{% block content %}
-<h1>{{ summary.recon.name }}</h1><p>Legacy workspace #{{ summary.recon.id }} · {{ summary.recon.status }}</p>
-<p>This read-only record preserves the previous selection and status history. New work uses the global review queue.</p>
-<p>{{ summary.total }} historically selected purchases. <a href="/review?view=all&amp;recon_id={{ summary.recon.id }}">Inspect these purchases</a>.</p>
-<h2>Status history</h2><ul>{% for event in summary.status_history %}<li>{{ event.at }} · {{ event.value }} · {{ event.reason }}</li>{% endfor %}</ul>
-<a href="/runs">Recon history</a>
-{% endblock %}

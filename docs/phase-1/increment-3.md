@@ -1,7 +1,7 @@
 # Increment 3: Historical handling, account rules, and recon totals
 
 Historical plan. D026–D029 superseded its named-workspace and offline-only scope.
-Use the [current workflow](../single-queue-workflow.md) for operation.
+Use the [current workflow](../workflow.md) for operation.
 
 ## Delivery status
 

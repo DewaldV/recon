@@ -1,7 +1,7 @@
 # Increment 2 verification
 
 Historical record for the 2026-11-01 implementation. Current catalogue import and
-review actions are in the [workflow guide](../single-queue-workflow.md).
+review actions are in the [workflow guide](../workflow.md).
 
 ## Automated checks
 

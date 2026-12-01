@@ -7,10 +7,8 @@ All names, references, cards, and amounts are invented. Keep fixtures synthetic.
 - `virgin-overlap.csv`: one reference from the first file and one new purchase
   with a quoted comma in its merchant name.
 
-Expected after importing first, repeating first, then overlap under one account:
-two distinct imports, three canonical purchases, five source observations, and
-one missing-reference exception. Any account decision on the overlapping purchase
-must survive. These expectations are exercised in `tests/import_review.rs`.
+Importing `virgin-first.csv` adds two transactions and reports the
+missing-reference row as unreadable. Importing it again adds nothing.
 
 `merchants.csv` is a synthetic UTF-8 catalogue with whitespace/case duplicates,
 quoted commas, and emoji.

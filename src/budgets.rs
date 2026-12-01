@@ -4,11 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Datelike, Months, NaiveDate};
 use rusqlite::{OptionalExtension, params};
 
-use crate::{
-    Error, Result,
-    review::{DetailRow, normalize},
-    storage::Store,
-};
+pub use crate::transactions::money;
+use crate::{Error, Result, merchants::normalize, storage::Store, transactions::Transaction};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Budget {
@@ -24,16 +21,6 @@ pub fn allocation_name(allocation: &str) -> Result<&'static str> {
         "joint" => Ok("Joint"),
         _ => Err(Error::Invalid("Choose Personal or Joint.".into())),
     }
-}
-
-pub fn money(pence: i64) -> String {
-    let magnitude = pence.unsigned_abs();
-    format!(
-        "{}{}.{:02}",
-        if pence < 0 { "-" } else { "" },
-        magnitude / 100,
-        magnitude % 100
-    )
 }
 
 pub fn parse_amount(value: &str) -> Result<i64> {
@@ -112,7 +99,7 @@ pub struct CategorySpending {
     pub category: String,
     pub limit: Option<i64>,
     pub spent: i64,
-    pub purchases: Vec<DetailRow>,
+    pub purchases: Vec<Transaction>,
 }
 impl CategorySpending {
     pub fn label(&self) -> &str {
@@ -161,13 +148,12 @@ pub struct Spending {
     pub budget: Budget,
     pub period: Period,
     pub categories: Vec<CategorySpending>,
-    pub unallocated: Vec<DetailRow>,
+    pub unallocated: Vec<Transaction>,
     pub planned: i64,
     pub spent: i64,
     pub unbudgeted: i64,
     pub over: i64,
     pub unallocated_pence: i64,
-    pub conflicts: usize,
 }
 
 fn add(total: &mut i64, amount: i64) -> Result<()> {
@@ -180,12 +166,19 @@ fn add(total: &mut i64, amount: i64) -> Result<()> {
 impl Store {
     pub fn budget(&self, allocation: &str) -> Result<Budget> {
         allocation_name(allocation)?;
-        let (version, start_day) = self.db.query_row(
-            "SELECT version,start_day FROM budget_versions WHERE allocation=?1 ORDER BY version DESC LIMIT 1",
-            [allocation], |r| Ok((r.get(0)?, r.get(1)?)),
-        ).optional()?.unwrap_or((0, 1));
-        let limits = self.db.prepare("SELECT category,amount_pence FROM budget_limits WHERE allocation=?1 AND version=?2 ORDER BY category")?
-            .query_map(params![allocation,version], |r| Ok((r.get(0)?,r.get(1)?)))?
+        let (version, start_day) = self
+            .db
+            .query_row(
+                "SELECT version,start_day FROM budgets WHERE allocation=?1",
+                [allocation],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((0, 1));
+        let limits = self
+            .db
+            .prepare("SELECT category,amount_pence FROM budget_amounts WHERE allocation=?1 ORDER BY category")?
+            .query_map([allocation], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Budget {
             allocation: allocation.into(),
@@ -217,18 +210,28 @@ impl Store {
             }
             add(&mut total, *amount)?;
         }
-        self.backup()?;
         self.atomic(|s| {
             let current = s.budget(&budget.allocation)?;
-            if budget.version != current.version { return Err(Error::Stale); }
-            if current.version > 0 && current == budget { return Ok(()); }
-            let version = current.version + 1;
-            s.db.execute("INSERT INTO budget_versions(allocation,version,start_day) VALUES(?1,?2,?3)", params![budget.allocation,version,budget.start_day])?;
+            if budget.version != current.version {
+                return Err(Error::Stale);
+            }
+            if current.version > 0 && current == budget {
+                return Ok(());
+            }
+            s.db.execute(
+                "INSERT INTO budgets(allocation,start_day,version) VALUES(?1,?2,?3)
+                 ON CONFLICT(allocation) DO UPDATE SET start_day=excluded.start_day,version=excluded.version",
+                params![budget.allocation, budget.start_day, current.version + 1],
+            )?;
+            s.db.execute("DELETE FROM budget_amounts WHERE allocation=?1", [&budget.allocation])?;
             for (category, amount) in &budget.limits {
-                let key = normalize(category);
-                s.db.execute("INSERT OR IGNORE INTO categories(name,normalized) VALUES(?1,?2)", params![category.trim(),key])?;
-                let canonical: String = s.db.query_row("SELECT name FROM categories WHERE normalized=?1", [&key], |r| r.get(0))?;
-                s.db.execute("INSERT INTO budget_limits(allocation,version,category,amount_pence) VALUES(?1,?2,?3,?4)", params![budget.allocation,version,canonical,amount])?;
+                let canonical = crate::merchants::category_name(&s.db, category)?
+                    .expect("category names are validated as non-empty");
+                s.db.execute(
+                    "INSERT INTO budget_amounts(allocation,category,amount_pence) VALUES(?1,?2,?3)
+                     ON CONFLICT(allocation,category) DO UPDATE SET amount_pence=excluded.amount_pence",
+                    params![budget.allocation, canonical, amount],
+                )?;
             }
             Ok(())
         })
@@ -262,9 +265,8 @@ impl Store {
             unbudgeted: 0,
             over: 0,
             unallocated_pence: 0,
-            conflicts: 0,
         };
-        for row in self.detail_rows()? {
+        for row in self.transactions()? {
             if !result.period.includes(&row.date) {
                 continue;
             }
@@ -272,7 +274,6 @@ impl Store {
                 add(&mut result.unallocated_pence, row.amount_pence)?;
                 result.unallocated.push(row);
             } else if row.account == allocation {
-                result.conflicts += usize::from(row.conflict);
                 let category =
                     categories
                         .entry(row.category.clone())

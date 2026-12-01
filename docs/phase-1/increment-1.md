@@ -2,7 +2,7 @@
 
 Historical scope, implemented and verified on 2026-11-01. See the
 [verification record](increment-1-verification.md) and
-[current workflow](../single-queue-workflow.md).
+[current workflow](../workflow.md).
 
 ## Delivered
 

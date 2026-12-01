@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true}'>
-  <title>Recon · review</title>
+  <title>Recon</title>
   <link rel="stylesheet" href="/assets/app.css">
   <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#123b34">
@@ -14,11 +14,11 @@
   <script src="/assets/app.js" defer></script>
 </head>
 <body>
-  <header><a href="/review" class="brand">Recon</a><nav aria-label="Main"><a href="/">Import</a><a href="/review">Review</a><a href="/budgets">Budgets</a><a href="/runs">History</a><a href="/merchants">Merchants</a><a href="/rules">Account rules</a><a href="/settings">Configuration</a><a href="/logout">Sign out</a></nav><span>Private</span></header>
+  <header><a href="/review" class="brand">Recon</a><nav aria-label="Main"><a href="/">Import</a><a href="/review">Review</a><a href="/run">Run</a><a href="/transfers">Transfers</a><a href="/budgets">Budgets</a><a href="/merchants">Merchants</a><a href="/rules">Account rules</a><a href="/settings">Settings</a><a href="/logout">Sign out</a></nav><span>Private</span></header>
   <main>
     <p id="request-error" role="alert" hidden></p>
     {% block content %}{% endblock %}
   </main>
-  <footer>Import → Review → Stage → Run. Merchant and account defaults never move money automatically.</footer>
+  <footer>Import → Review → Run. Recon only moves money when you run it with a Monzo token.</footer>
 </body>
 </html>

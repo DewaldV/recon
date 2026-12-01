@@ -40,10 +40,18 @@ details[open] > summary { margin-bottom: 1rem; }
 .badge.success { background: #d8eee4; color: #123b34; }
 .badge.missing { background: #fff3bf; color: #664d03; }
 .badge.error { background: #f8d7da; color: #842029; }
+.badge.warning { background: #ffe5d0; color: #6a2c0b; }
+.badge.muted { background: #eef1ef; color: #52665e; }
+.quick { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
+.quick input[name=category] { width: 11rem; }
+.credit { color: #146750; }
+.row-actions { display: flex; gap: .4rem; flex-wrap: wrap; align-items: start; }
+.row-actions form { margin: 0; }
+[data-edit-row] input[data-edit] { width: 100%; min-width: 9rem; }
+.alias { display: flex; gap: .4rem; align-items: center; margin-bottom: .3rem; }
+.alias button { padding: .1rem .5rem; font-size: .85rem; }
 .notice { border-left: 4px solid #b27b27; background: #fff6e6; padding: 1rem; }
 .source-excerpt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
-#rule-merchant { display: block; width: 100%; max-width: 48rem; }
-#rule-search-label input { width: 100%; max-width: 32rem; }
 .filters label { display: flex; flex-direction: column; gap: .3rem; }
 .filters input { width: 14rem; }
 input[type=password] { width: 30rem; }

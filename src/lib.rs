@@ -1,17 +1,13 @@
 pub mod budgets;
 pub mod config;
-pub mod cutover;
-pub mod execution;
-pub mod history_import;
-pub mod import_repair;
 pub mod importer;
+mod legacy;
+pub mod merchants;
 pub mod monzo;
-pub mod queue;
-pub mod recon;
-pub mod review;
-pub mod rules;
 pub mod settings;
 pub mod storage;
+pub mod transactions;
+pub mod transfers;
 pub mod web;
 
 #[derive(Debug, thiserror::Error)]
@@ -20,7 +16,7 @@ pub enum Error {
     Invalid(String),
     #[error("That record was not found.")]
     NotFound,
-    #[error("This decision changed in another tab. Reload before editing again.")]
+    #[error("This changed in another tab. Reload and try again.")]
     Stale,
     #[error("Database unavailable or busy. Retry shortly; no partial changes were saved.")]
     Database(#[from] rusqlite::Error),

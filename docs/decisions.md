@@ -13,20 +13,20 @@ Future changes should supersede entries rather than erase their rationale.
 | D004 | Agreed | Use Axum + Askama server-rendered HTML + HTMX. Serve a pinned HTMX asset locally, retaining its license; use ordinary CSS and minimal vanilla JavaScript only where necessary. No CDN or bundler. |
 | D005 | Agreed | Optimize for exception review, persistent decisions, bulk operations, and explicit approval—not a spreadsheet clone. All transactions remain inspectable. |
 | D006 | Agreed | Keep import/review offline and credential-free. Phase 1 cannot move money. Monzo execution is a separately validated Phase 2 capability. |
-| D007 | Agreed | Keep categories locally; use descriptions as Monzo notes. Preserve one deposit per purchase. The documented API does not offer category updates. |
+| D007 | Superseded by D034 | Keep categories locally; use descriptions as Monzo notes. Preserve one deposit per purchase. The documented API does not offer category updates. |
 | D008 | Agreed | Retain manual Virgin export/Proton transfer initially; automate downstream work first. Inbox watching is optional later and must never trigger payment approval. |
 | D009 | Agreed | Keep source data, databases, backups, and secrets outside the source repository. Read legacy files without modifying them; commit synthetic fixtures only. |
 | D010 | Agreed | Preserve merchant/account decisions with provenance. Merchant category/description rules and Personal/Joint rules are separate. Activate historical suggestions only after approval; explicit overrides win. |
 | D011 | Agreed | Use integer pennies and strict parsing. Use source identity and persistent handling state rather than `lastpostingdate.txt` as duplicate/payment authority. Surface refunds/fees/ambiguous rows rather than silently discarding them. |
-| D012 | Agreed | Phase 2 uses persisted stable Monzo deduplication keys, immutable approved instructions, explicit confirmation, and separate deposit/note progress. Never repeat a confirmed deposit just to repair a note. |
+| D012 | Superseded by D034 | Phase 2 uses persisted stable Monzo deduplication keys, immutable approved instructions, explicit confirmation, and separate deposit/note progress. Never repeat a confirmed deposit just to repair a note. |
 | D013 | Superseded by D028 | Keep credentials backend-only, injected through `pass-cli run` for online work. Never persist tokens or expose them to browser storage or logs. |
 | D014 | Agreed | First increment is CSV import, transaction table, individual Personal/Joint edits, persistence/restart, and safe reimport. Defer merchant rules, historical decisions migration, bulk editing, exports, and all Monzo access. |
 | D015 | Preparation default | Scope a nonempty Virgin reference to a configured source-account identity. Preserve references as text, including leading zeros. Reuse identity only after checking canonical financial fields; quarantine missing references and conflicting observations. Never use a merchant/date/amount fingerprint as automatic identity. See the investigation. |
 | D016 | Preparation default (implemented) | Version SQL migrations; use SQLite STRICT tables, foreign keys enabled on every connection, and transactional migrations. Use `rusqlite` with bundled SQLite and the online backup API. |
 | D017 | Preparation default | Default to `$XDG_DATA_HOME/recon`, falling back to `$HOME/.local/share/recon`; require absolute non-repository, non-cloud-synced paths for overrides. Create private data directories/files. Separate development databases from real data. |
 | D018 | Preparation default | Bind IPv4 loopback `127.0.0.1:7310` only. Use a per-start random access token exchanged for an HttpOnly, SameSite=Strict session cookie; CSRF tokens plus exact Host/Origin validation protect mutations. No sensitive HTTP route is available without a session. See the security contract. |
-| D019 | Preparation default; refined by D030 | Import full source exports without a posting-date cutoff, but label execution history unknown. Account assignment alone is not readiness to pay; old purchases remain ineligible for execution until explicit later disposition. |
-| D020 | Preparation default; refined by D031 | Source observations and review decisions are append-only. A repeated identical file is a no-op per source account; overlapping files add provenance without overwriting choices. Keep raw file bytes in SQLite initially for transactional archival and consistent backups. |
+| D019 | Superseded by D034 | Import full source exports without a posting-date cutoff, but label execution history unknown. Account assignment alone is not readiness to pay; old purchases remain ineligible for execution until explicit later disposition. |
+| D020 | Superseded by D034 | Source observations and review decisions are append-only. A repeated identical file is a no-op per source account; overlapping files add provenance without overwriting choices. Keep raw file bytes in SQLite initially for transactional archival and consistent backups. |
 
 ## Implementation refinements
 
@@ -168,8 +168,41 @@ SIGTERM/SIGINT stop new work and drain in-flight bank requests to recorded recov
 points before process exit. State and the latest execution guard move together;
 NixOS generation rollback does not imply database rollback. See [hosting](hosting.md).
 
+### D034 — Simplified ledger with Monzo as the record of payment (agreed, 2026-12-01)
+
+Supersedes D007, D012, D019 and D020, and the staging, handling-history, cutover,
+source-disposition, repair-provenance and execution-guard parts of D025–D031.
+See the [simplification plan](simplification-plan.md).
+
+- **Monzo records what was paid.** Each transfer has a uuid. It is the pot
+  deposit's deduplication ID and is written to the Monzo transaction as
+  `recon_transfer` metadata. A transfer is confirmed when Monzo has a transaction
+  carrying its ID. Recovery repeats the normal path: find the labelled
+  transaction, adopt a single unlabelled match, ask when several match, or resend
+  with the same deduplication ID. A pending transfer can be cancelled only when
+  Monzo shows no match. Before a run, a labelled transfer unknown to the database
+  blocks it; this replaces `execution.guard`.
+- **One deposit per account per run.** Ready items for an account are summed and
+  credits are taken off. A zero or negative total is reported and skipped; Recon
+  never withdraws from a pot. The Monzo note is a summary; categories stay in
+  Recon and feed budgets.
+- **Imports only add new references.** Known references are skipped, credits and
+  fees are stored like purchases and decided once, pending rows and card payments
+  are skipped, and unreadable rows are reported without being stored. Source
+  files, observations, dispositions, repair provenance, historical-decision
+  imports and the permanent cutover are removed. To bring in old, settled history,
+  tick **mark as done** when importing: new transactions from that file are done
+  (settled outside Recon) and are never funded. There is no date setting.
+- **Plain editable fields, no edit history.** Account, category, description and
+  handling are columns with an optimistic version. Ready means an open transaction
+  with an account and a category; staging is removed. Defaults and rules fill
+  blanks on import and on open, unfunded transactions when saved. A transaction
+  on a transfer keeps its account, amount and handling.
+- Migration 0012 converts existing data once after a backup and refuses while an
+  old-style run is active.
+
 ## Remaining open decisions
 
 - Merchant pattern/rule language and historical suggestion thresholds.
-- Refund/fee financial treatment and any future withdrawal support.
+- Any future withdrawal support (credits currently offset the next transfer only).
 - Any Proton acquisition integration or persistent OAuth workflow.

@@ -1,38 +1,38 @@
-<section id="review-workspace" aria-label="Purchase results">
-  <div class="summary-grid" aria-label="Next recon totals">
-    <a class="panel metric" href="/review?view=attention"><span>Needs review</span><strong>{{ view.data.queue.needs_review }}</strong></a>
-    <a class="panel metric" href="/review?view=staged&amp;account=personal"><span>Personal staged</span><strong>£{{ view.data.queue.personal_amount() }}</strong><small>{{ view.data.queue.personal_count }} purchases</small></a>
-    <a class="panel metric" href="/review?view=staged&amp;account=joint"><span>Joint staged</span><strong>£{{ view.data.queue.joint_amount() }}</strong><small>{{ view.data.queue.joint_count }} purchases</small></a>
-    <div class="panel metric"><span>Source exceptions</span><strong>{{ view.data.queue.exceptions }}</strong><a href="/">Inspect imports</a></div>
+<section id="review-workspace" aria-label="Transactions">
+  <div class="summary-grid" aria-label="Ready for the next run">
+    <a class="panel metric" href="/review?status=ready&amp;account=personal"><span>Personal ready</span><strong>£{{ view.data.ready.personal.amount() }}</strong><small>{{ view.data.ready.personal.count }} transactions</small></a>
+    <a class="panel metric" href="/review?status=ready&amp;account=joint"><span>Joint ready</span><strong>£{{ view.data.ready.joint.amount() }}</strong><small>{{ view.data.ready.joint.count }} transactions</small></a>
   </div>
-  {% if let Some(id) = view.active_run %}<p class="notice">A recon is in progress. <a href="/runs/{{ id }}">View or resume recon #{{ id }}</a>.</p>{% endif %}
-  <p class="muted">{{ view.data.total }} distinct purchases in this view · missing account {{ view.data.missing_account }} · category {{ view.data.missing_category }} · description {{ view.data.missing_description }} · source conflicts {{ view.data.conflicts }}. Totals above cover the whole queue.</p>
-  <form id="page-accounts" method="post" action="/review/accounts?{{ view.query }}" hx-post="/review/accounts?{{ view.query }}" hx-target="#review-workspace" hx-swap="outerHTML" hx-disabled-elt="#save-page-accounts, [data-page-account]" class="selection-toolbar panel">
-    <input type="hidden" name="csrf" value="{{ view.csrf }}">
-    <button id="save-page-accounts">Save page accounts</button>
-    <span id="account-edit-count" role="status">{% if view.saved_accounts > 0 %}Saved {{ view.saved_accounts }} account choices.{% else %}Choose accounts below, then save this page.{% endif %}</span>
-    <small>Only changed choices are saved. Save before staging or moving to another page.</small>
+  {% if view.data.ready.personal.count > 0 && view.data.ready.personal.pence <= 0 %}<p class="warning">Personal credits outweigh purchases. Nothing will be transferred for Personal until purchases exceed credits.</p>{% endif %}
+  {% if view.data.ready.joint.count > 0 && view.data.ready.joint.pence <= 0 %}<p class="warning">Joint credits outweigh purchases. Nothing will be transferred for Joint until purchases exceed credits.</p>{% endif %}
+  <nav aria-label="Status">{% for tab in view.tabs() %}<a href="{{ tab.link }}"{% if tab.current %} aria-current="page"{% endif %}>{{ tab.label }} ({{ tab.count }})</a>{% endfor %}</nav>
+  <form method="get" action="/review" class="filters">
+    <input type="hidden" name="status" value="{{ view.filters.status() }}">
+    <label>Search <input name="q" value="{{ view.filters.q }}" placeholder="Merchant or category"></label>
+    <label>Account <select name="account"><option value="">Any</option><option value="unset"{% if view.filters.account == "unset" %} selected{% endif %}>Unset</option><option value="personal"{% if view.filters.account == "personal" %} selected{% endif %}>Personal</option><option value="joint"{% if view.filters.account == "joint" %} selected{% endif %}>Joint</option></select></label>
+    <button>Filter</button>
   </form>
+  {% if !view.saved.is_empty() %}<p class="notice" role="status">{{ view.saved }}</p>{% endif %}
   <div class="table-scroll"><table>
-    <thead><tr><th><input type="checkbox" id="select-page" aria-label="Select this page only"></th><th>Purchase</th><th class="amount">Amount</th><th>Account</th><th>Details</th><th>Status</th></tr></thead>
-    <tbody>{% for row in view.data.rows %}
-      <tr id="review-{{ row.id }}">
-        <td><input type="checkbox" form="bulk-review" name="pick_{{ row.id }}_{{ row.version }}" value="{{ row.signature() }}" aria-label="Select {{ row.merchant }}" {% if row.in_run %}disabled{% endif %}></td>
-        <td><strong>{{ row.merchant }}</strong><small class="reference">{{ row.date }} · Card {{ row.card }}</small><a href="/review/{{ row.id }}/edit?{{ view.query }}">Review / edit</a></td>
-        <td class="amount">£{{ row.amount }}</td>
-        <td>
-          {% if !row.conflict && !row.in_run %}
-          <input type="hidden" form="page-accounts" name="original_{{ row.id }}" value="{{ row.account }}">
-          <input type="hidden" form="page-accounts" name="signature_{{ row.id }}" value="{{ row.signature() }}">
-          {% endif %}
-          <label class="sr-only" for="account-{{ row.id }}">Account for {{ row.merchant }}</label>
-          <select id="account-{{ row.id }}" form="page-accounts" name="account_{{ row.id }}" data-page-account data-original="{{ row.account }}" {% if row.conflict || row.in_run %}disabled{% endif %}><option value="" {% if row.account == "" %}selected{% endif %}>Use rule / unset</option><option value="personal" {% if row.account == "personal" %}selected{% endif %}>Personal</option><option value="joint" {% if row.account == "joint" %}selected{% endif %}>Joint</option></select>
-          <small class="reference">{{ row.account_source }}</small><a href="/rules?merchant={{ row.merchant|urlencode }}&amp;card={{ row.card|urlencode }}&amp;account={{ row.account|urlencode }}">Remember saved account choice</a></td>
-        <td>{{ row.category }}<small class="reference">{{ row.description }}</small></td>
-        <td><span class="badge {{ row.queue_status_class() }}">{{ row.queue_status() }}</span><small class="reference">{{ row.handling_reason }}</small><a href="/review/{{ row.id }}/history">History</a></td>
+    <thead><tr><th><input type="checkbox" id="select-page" aria-label="Select this page"></th><th>Transaction</th><th class="amount">Amount</th><th>Account and category</th><th>Status</th></tr></thead>
+    <tbody>{% for t in view.data.rows %}
+      <tr id="t-{{ t.id }}">
+        <td><input type="checkbox" form="bulk" name="ids" value="{{ t.id }}" aria-label="Select {{ t.merchant }}"></td>
+        <td><a href="/transactions/{{ t.id }}?{{ view.query() }}"><strong>{{ t.merchant }}</strong></a><small class="reference">{{ t.date }} · Card {{ t.card }}{% if t.kind != "purchase" %} · {{ t.kind }}{% endif %}</small>{% if !t.description.is_empty() %}<small class="reference">{{ t.description }}</small>{% endif %}</td>
+        <td class="amount{% if t.is_credit() %} credit{% endif %}">£{{ t.amount() }}</td>
+        <td>{% if t.locked() %}{{ t.account }} · {{ t.category }}{% else %}
+          <form class="quick" method="post" action="/review/{{ t.id }}?{{ view.query() }}" hx-post="/review/{{ t.id }}?{{ view.query() }}" hx-target="#review-workspace" hx-swap="outerHTML">
+            <input type="hidden" name="csrf" value="{{ view.csrf }}"><input type="hidden" name="version" value="{{ t.version }}">
+            <label class="sr-only" for="account-{{ t.id }}">Account for {{ t.merchant }}</label>
+            <select id="account-{{ t.id }}" name="account"><option value=""{% if t.account.is_empty() %} selected{% endif %}>Account…</option><option value="personal"{% if t.account == "personal" %} selected{% endif %}>Personal</option><option value="joint"{% if t.account == "joint" %} selected{% endif %}>Joint</option></select>
+            <label class="sr-only" for="category-{{ t.id }}">Category for {{ t.merchant }}</label>
+            <input id="category-{{ t.id }}" name="category" value="{{ t.category }}" list="categories" maxlength="200" placeholder="Category">
+            <button class="secondary">Save</button>
+          </form>{% endif %}</td>
+        <td><span class="badge {{ t.status().class() }}">{{ t.status().label() }}</span></td>
       </tr>
-      {% else %}<tr><td colspan="6">No matching purchases. <a href="/review?view=outstanding">View all outstanding</a>.</td></tr>{% endfor %}
+      {% else %}<tr><td colspan="5">Nothing here. <a href="/review?status=all">See all transactions</a>.</td></tr>{% endfor %}
     </tbody>
   </table></div>
-  <nav aria-label="Review pages">{% if view.data.page > 1 %}<a href="{{ view.previous }}">Previous</a>{% endif %}<span>Page {{ view.data.page }} of {{ view.data.pages }}</span>{% if view.data.page < view.data.pages %}<a href="{{ view.next }}">Next</a>{% endif %}</nav>
+  <nav aria-label="Pages">{% if view.data.page > 1 %}<a href="{{ view.link(view.data.page - 1) }}">Previous</a>{% endif %}<span>Page {{ view.data.page }} of {{ view.data.pages }}</span>{% if view.data.page < view.data.pages %}<a href="{{ view.link(view.data.page + 1) }}">Next</a>{% endif %}</nav>
 </section>

@@ -1,12 +1,25 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Recon #{{ run.id }}</h1><p>{{ run.created_at }} · {{ run.status }}</p>
-{% if !message.is_empty() %}<p class="notice" role="status">{{ message }}</p>{% endif %}
-{% if running %}<p role="status" id="run-progress" data-refresh="true">Recon is running. Results refresh automatically.</p>{% else %}{% if run.status == "active" %}
-<form method="post" action="/runs/{{ run.id }}/resume" class="panel" autocomplete="off"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Temporary Monzo token <input type="password" name="token" required maxlength="4096" autocomplete="off"></label><button>Resume recon</button><p class="muted">Deposits and notes are completed automatically. Confirmed deposits are skipped; pending notes reuse their recorded transaction mappings. Uncertain deposits retain their original deduplication keys.</p></form>{% endif %}{% endif %}
-<div class="table-scroll"><table><thead><tr><th>Purchase</th><th>Destination</th><th>Amount</th><th>Deposit</th><th>Note</th></tr></thead><tbody>
-{% for op in run.operations %}<tr><td>{{ op.merchant }}<small class="reference">Purchase #{{ op.purchase_id }}</small></td><td>{{ op.destination.allocation }}<small class="reference">{{ op.destination.account_id }} → {{ op.destination.pot_id }}</small></td><td class="amount">£{{ op.amount() }}</td><td>{{ op.deposit }}<small class="reference">{{ op.message }}</small></td><td>{{ op.note_status }}<small class="reference">{{ op.note }}</small>
-{% if !op.mapped_transaction.is_empty() %}<small class="reference">{{ op.mapped_transaction }}</small>{% endif %}
-</td></tr>{% endfor %}</tbody></table></div>
-<p><a href="/review">Back to review</a> · <a href="/runs">All recon results</a></p>
+<h1>Run</h1>
+<p>A run sends one deposit per account: everything ready for Personal into the Personal pot, and everything ready for Joint into the Joint pot. Credits are taken off their account's total.</p>
+{% if !plan.pending.is_empty() %}
+<p class="notice">A transfer from an earlier run hasn't finished. Retry or cancel it before starting another run.</p>
+<ul>{% for t in plan.pending %}<li><a href="/transfers/{{ t.id }}">{{ t.allocation_name() }} · £{{ t.amount() }} · {{ t.created_at }}</a>{% if !t.message.is_empty() %} · {{ t.message }}{% endif %}</li>{% endfor %}</ul>
+{% endif %}
+<div class="summary-grid">
+{% for item in plan.items %}
+  <div class="panel metric"><span>{{ item.name() }}</span><strong>£{{ item.total.amount() }}</strong><small>{{ item.total.count }} transactions</small>
+    {% if item.runnable() %}{% if let Some(d) = item.destination %}<small class="reference">{{ d.account_id }} → {{ d.pot_id }}</small>{% endif %}
+    {% else %}<small>{{ item.problem }}</small>{% endif %}</div>
+{% endfor %}
+</div>
+{% if plan.needs_review > 0 %}<p>{{ plan.needs_review }} transactions still need an account or category and aren't included. <a href="/review">Review them</a>.</p>{% endif %}
+{% if plan.runnable() %}
+<form method="post" action="/run" class="panel" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="plan" value="{{ plan.token }}">
+  <label>Temporary Monzo access token <input type="password" name="token" required maxlength="4096" autocomplete="off" spellcheck="false"></label>
+  <p class="muted">Used for this request only and never saved. Monzo checks the accounts, pots and available balance first. Each deposit is labelled in Monzo so Recon can always tell whether it was paid.</p>
+  <button>Send transfers</button>
+</form>
+{% else %}{% if plan.pending.is_empty() %}<p class="muted">Nothing can be transferred yet.</p>{% endif %}{% endif %}
 {% endblock %}

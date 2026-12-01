@@ -47,7 +47,7 @@ globally; incorrect attempts return 401 and throttled attempts return 429.
 To rotate the password, replace the runtime hash and restart Recon. All old
 sessions are invalidated. Hosted mode disables startup-token authentication and
 prints only the ordinary login URL. Monzo tokens are still entered separately for
-each execution/resume attempt and are never persisted.
+each run or retry and are never persisted.
 
 ## Import the module
 
@@ -155,11 +155,11 @@ share chooser or the exporter’s MIME labeling.
 
 ## State, restart and migration
 
-SIGINT and SIGTERM stop new requests and pause execution between bank operations.
-An in-flight request is allowed to finish and its result is recorded before
+SIGINT and SIGTERM stop new requests and stop a run between transfers. An
+in-flight Monzo request is allowed to finish and its result is recorded before
 shutdown. The service waits up to five minutes before systemd forcibly stops it.
-Interrupted runs remain resumable using their persisted operation identities.
-After restart, sign in and supply a fresh Monzo token to resume.
+An interrupted transfer stays pending; after restart, sign in and retry it from
+**Transfers** with a fresh Monzo token.
 
 Enabling the NixOS module starts Recon automatically during activation, so the
 destination may already have a database open. For initial migration:
@@ -172,20 +172,19 @@ destination may already have a database open. For initial migration:
    configuration or reboot the destination during it.
 3. Preserve any existing destination state separately before replacing it. Copy
    the original instance's full data directory into `/var/lib/recon`, preserving
-   `recon.sqlite3`, the **latest** `execution.guard`, and existing backups. Do not
+   `recon.sqlite3` and existing backups. Do not
    mix the source ledger with an automatically initialized destination ledger.
 4. Set ownership to `recon:recon`, directory permissions to 0700 and file
    permissions to 0600.
 5. Start only the destination with `systemctl start recon`. Sign in and inspect
-   history, destinations and run state before executing.
+   transfers and settings before running.
 
 Use one authoritative copy of the ledger; don't continue executing against the
 old local copy.
 
-See [backup and restore](development.md#backups) for SQLite snapshots and the
-independent execution guard. `--backup` requires the service to be stopped and
-copies SQLite only. Back up the latest guard separately, retain off-host copies,
-and establish snapshot retention. Local snapshots alone are not off-host backups.
+See [backup and restore](development.md#backups) for SQLite snapshots.
+`--backup` requires the service to be stopped. Retain off-host copies and establish
+snapshot retention; local snapshots alone are not off-host backups.
 
 Service startup validates the external URL, listener and password hash and reserves
 the backend port before opening the ledger. Configuration errors or an occupied
@@ -195,4 +194,4 @@ such as `--backup` do not require service or authentication configuration.
 Upgrades apply schema migrations at startup and snapshot existing versioned
 databases first. Rolling back a NixOS generation does not roll back the database;
 an older Recon binary rejects a newer schema. Prefer rolling forward. If restoring
-state, follow the restore procedure and preserve the latest execution guard.
+state, follow the [restore procedure](development.md#restore).

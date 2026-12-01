@@ -8,7 +8,7 @@
   <label>Monthly start day <input type="number" name="start_day" value="{{ budget.start_day }}" min="1" max="31" required aria-describedby="start-help"></label>
   <p id="start-help" class="muted">Use 1 for calendar months, or choose your payday. If a month is shorter, its last day is used. Each period ends the day before the next start.</p>
   <h2>Category amounts</h2>
-  <p id="amount-help">Leave an amount blank for no budget, or enter 0 for an explicit zero allowance. Categories are shared with purchase review; amounts belong to this budget.</p>
+  <p id="amount-help">Leave an amount blank for no budget, or enter 0 for an explicit zero allowance. Categories are shared with transaction review; amounts belong to this budget.</p>
   {% if categories.is_empty() %}<p class="notice">No categories yet. Add your first category below, then save to add more.</p>{% endif %}
   <div class="budget-inputs">
   {% for row in categories %}

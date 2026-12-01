@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ transfer.allocation_name() }} transfer · £{{ transfer.amount() }}</h1>
+<p>{{ transfer.created_at }} · {% if transfer.pending() %}<span class="badge warning">Pending</span>{% else %}<span class="badge success">Confirmed</span>{% endif %}</p>
+<p class="muted">{{ transfer.account_id }} → {{ transfer.pot_id }} · Recon ID {{ transfer.id }}{% if !transfer.monzo_transaction_id.is_empty() %} · Monzo {{ transfer.monzo_transaction_id }}{% endif %}</p>
+<p>Note: {{ transfer.note }}</p>
+{% if transfer.pending() %}
+{% if !transfer.message.is_empty() %}<p class="notice" role="status">{{ transfer.message }}</p>{% endif %}
+{% if !transfer.candidates.is_empty() %}
+<form method="post" action="/transfers/{{ transfer.id }}/choose" class="panel" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <fieldset><legend>Which Monzo pot transfer is this one?</legend>
+  {% for c in transfer.candidates %}<label><input type="radio" name="transaction" value="{{ c.id }}" required> £{{ transfer.amount() }} at {{ c.created }} <small class="reference">{{ c.id }}</small></label>{% endfor %}
+  </fieldset>
+  <label>Temporary Monzo access token <input type="password" name="token" required maxlength="4096" autocomplete="off" spellcheck="false"></label>
+  <button>Use this transaction</button>
+</form>
+{% endif %}
+<form method="post" action="/transfers/{{ transfer.id }}/retry" class="panel" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Temporary Monzo access token <input type="password" name="token" required maxlength="4096" autocomplete="off" spellcheck="false"></label>
+  <p class="muted">Recon first looks for this transfer in Monzo. It only sends the deposit if Monzo has no record of it, and reuses the same deduplication ID, so retrying never pays twice.</p>
+  <button>Retry</button>
+</form>
+<details class="panel"><summary>Cancel this transfer</summary>
+  <form method="post" action="/transfers/{{ transfer.id }}/cancel" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p>Recon checks Monzo first and only cancels if no matching pot transfer exists. Its transactions become ready again.</p>
+    <label>Temporary Monzo access token <input type="password" name="token" required maxlength="4096" autocomplete="off" spellcheck="false"></label>
+    <button class="secondary">Cancel transfer</button>
+  </form>
+</details>
+{% endif %}
+<h2>{{ transfer.count }} transactions</h2>
+<div class="table-scroll"><table><thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th class="amount">Amount</th></tr></thead><tbody>
+{% for t in transactions %}<tr><td>{{ t.date }}</td><td><a href="/transactions/{{ t.id }}">{{ t.merchant }}</a></td><td>{{ t.category }}</td><td class="amount{% if t.is_credit() %} credit{% endif %}">£{{ t.amount() }}</td></tr>{% endfor %}
+</tbody></table></div>
+<p><a href="/transfers">All transfers</a></p>
+{% endblock %}

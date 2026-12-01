@@ -1,7 +1,7 @@
 # Increment 3 / Slice 1: Handling, recon scope, and totals
 
 Historical delivery record. Named workspaces are now read-only; use the
-[single-queue workflow](../single-queue-workflow.md) for current actions.
+[single-queue workflow](../workflow.md) for current actions.
 
 ## Delivered scope
 

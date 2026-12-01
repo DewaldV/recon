@@ -22,7 +22,7 @@ rustPlatform.buildRustPackage {
     mkdir -p "$HOME"
   '';
   meta = {
-    description = "Credit-card review, staging and resumable Monzo reconciliation";
+    description = "Credit-card review and Monzo pot reconciliation";
     license = lib.licenses.mit;
     platforms = lib.platforms.linux;
     mainProgram = "recon";

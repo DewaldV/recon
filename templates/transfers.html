@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading"><h1>Transfers</h1><a class="button" href="/run">Run</a></div>
+{% if sent %}<p class="notice" role="status">Transfers sent and confirmed in Monzo.</p>{% endif %}
+<div class="table-scroll"><table><thead><tr><th>Created (UTC)</th><th>Account</th><th class="amount">Amount</th><th>Transactions</th><th>Status</th></tr></thead><tbody>
+{% for t in transfers %}<tr><td><a href="/transfers/{{ t.id }}">{{ t.created_at }}</a></td><td>{{ t.allocation_name() }}</td><td class="amount">£{{ t.amount() }}</td><td>{{ t.count }}</td>
+<td>{% if t.pending() %}<span class="badge warning">Pending</span><small class="reference">{{ t.message }}</small>{% else %}<span class="badge success">Confirmed</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5">No transfers yet.</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

@@ -1,12 +1,46 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Merchant defaults</h1><p>Approved defaults fill categories and descriptions for existing and future purchases. Purchase overrides win.</p>
-<form method="post" action="/review/stage" class="panel" id="merchant-default">
-  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="default"><input type="hidden" name="return_to" value="/merchants">
-  <label>Exact merchant <input name="merchant" value="{{ merchant }}" required maxlength="1000"></label><label>Category <input name="category" list="categories" maxlength="200" value="{{ category }}"></label><label>Description <textarea name="description" maxlength="4000">{{ description }}</textarea></label><button>Preview merchant default</button>
+<h1>Merchant defaults</h1>
+<p>A default fills in the category and description of new transactions from a merchant. Saving one also fills blank details on open transactions that aren't on a transfer. It never overwrites details you've set.</p>
+{% if !notice.is_empty() %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+<form method="post" action="/merchants" class="panel" id="merchant-form">
+  <h2>Add or edit a merchant</h2>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Merchant (exact name, as it appears on transactions) <input name="merchant" value="{{ merchant }}" required maxlength="1000"></label>
+  <fieldset><legend>This is</legend>
+    <label><input type="radio" name="kind" value="new" checked data-merchant-kind> A new merchant</label>
+    <label><input type="radio" name="kind" value="alias" data-merchant-kind{% if merchants.is_empty() %} disabled{% endif %}> Another name for an existing merchant</label>
+  </fieldset>
+  <div id="new-merchant">
+    <label>Category <input name="category" list="categories" maxlength="200" value="{{ category }}"></label>
+    <label>Description <textarea name="description" maxlength="4000">{{ description }}</textarea></label>
+  </div>
+  <div id="alias-merchant">
+    <label>Existing merchant <select name="target"><option value="">Choose a merchant…</option>{% for m in merchants %}<option value="{{ m.name }}">{{ m.name }}</option>{% endfor %}</select></label>
+    <p class="muted">The name above will use this merchant's category, description and account rules.</p>
+  </div>
+  <button>Save</button>
 </form>
 <datalist id="categories">{% for name in categories %}<option value="{{ name }}">{% endfor %}</datalist>
-<details class="panel"><summary>Merchants missing details</summary><ul>{% for (name,count) in groups %}<li><a href="/merchants?q={{ name|urlencode }}">{{ name }}</a> · {{ count }} purchases</li>{% else %}<li>No missing merchant details.</li>{% endfor %}</ul></details>
-<details class="panel"><summary>Exact aliases</summary><p>Connect an exact variant to an existing merchant default.</p><form method="post" action="/review/stage"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="alias"><input type="hidden" name="return_to" value="/merchants"><label>Variant <input name="merchant" required maxlength="1000"></label><label>Existing merchant <input name="target" required maxlength="1000"></label><button>Preview alias</button></form></details>
-<details class="panel" open><summary>Import merchant catalogue</summary><p>UTF-8 CSV: Merchant, Category, Description. Export formulas as displayed values.</p><form method="post" action="/review/catalogue" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Merchant CSV <input name="file" type="file" accept=".csv,text/csv" required></label><button>Preview catalogue</button></form></details>
+{% if !uncategorised.is_empty() %}
+<details class="panel" open><summary>Merchants with uncategorised open transactions</summary><ul>{% for (name, count) in uncategorised %}<li><a href="/merchants?merchant={{ name|urlencode }}">{{ name }}</a> · {{ count }}</li>{% endfor %}</ul></details>
+{% endif %}
+<h2>Defaults</h2>
+<div class="table-scroll"><table><thead><tr><th>Merchant</th><th>Category</th><th>Description</th><th>Aliases</th><th></th></tr></thead><tbody>
+{% for m in merchants %}<tr data-edit-row>
+<td><a href="/merchants?merchant={{ m.name|urlencode }}" data-view>{{ m.name }}</a><input form="edit-{{ loop.index }}" name="merchant" value="{{ m.name }}" required maxlength="1000" aria-label="Merchant name" data-edit hidden></td>
+<td><span data-view>{{ m.category }}</span><input form="edit-{{ loop.index }}" name="category" value="{{ m.category }}" list="categories" maxlength="200" aria-label="Category for {{ m.name }}" data-edit hidden></td>
+<td><span data-view>{{ m.description }}</span><input form="edit-{{ loop.index }}" name="description" value="{{ m.description }}" maxlength="4000" aria-label="Description for {{ m.name }}" data-edit hidden></td><td>{% for alias in m.aliases %}<form method="post" action="/merchants/alias/delete" class="alias"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="key" value="{{ alias.key }}">{{ alias.name }} <button class="secondary">Remove<span class="sr-only"> alias {{ alias.name }}</span></button></form>{% endfor %}</td>
+<td class="row-actions">
+  <form method="post" action="/merchants/edit" id="edit-{{ loop.index }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="key" value="{{ m.key }}"><button data-edit hidden>Save</button></form>
+  <button type="button" class="secondary" data-cancel hidden>Cancel</button>
+  <a class="button secondary" href="/merchants?merchant={{ m.name|urlencode }}" data-view data-start-edit>Edit<span class="sr-only"> {{ m.name }}</span></a>
+  <form method="post" action="/merchants/delete" data-view><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="key" value="{{ m.key }}"><button class="secondary">Remove<span class="sr-only"> {{ m.name }}</span></button></form>
+</td></tr>
+{% else %}<tr><td colspan="5">No merchant defaults yet.</td></tr>{% endfor %}
+</tbody></table></div>
+<details class="panel"><summary>Import merchant catalogue</summary>
+  <p>UTF-8 CSV with the columns Merchant, Category, Description. New merchants are added; existing defaults are kept.</p>
+  <form method="post" action="/merchants/catalogue" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Merchant CSV <input name="file" type="file" accept=".csv,text/csv" required></label><button>Import catalogue</button></form>
+</details>
 {% endblock %}

@@ -1,9 +1,26 @@
-//! Persistent destination IDs for future runs; access tokens are never stored.
-use crate::{Error, Result, execution::Destination, queue::QueueSummary, storage::Store};
-use rusqlite::{OptionalExtension, params};
+//! Saved Monzo destinations. Tokens are never stored.
+use rusqlite::params;
+
+use crate::{Error, Result, storage::Store};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    pub allocation: String,
+    pub account_id: String,
+    pub pot_id: String,
+}
+
+pub fn valid_id(value: &str, prefix: &str) -> bool {
+    value.starts_with(prefix)
+        && value.len() > prefix.len()
+        && value.len() < 100
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DestinationSettings {
+pub struct Settings {
     pub version: i64,
     pub personal_account: String,
     pub personal_pot: String,
@@ -11,61 +28,65 @@ pub struct DestinationSettings {
     pub joint_pot: String,
 }
 
-impl DestinationSettings {
-    fn destinations(&self) -> Result<Vec<Destination>> {
-        let mut destinations = Vec::new();
-        for (allocation, account, pot) in [
-            ("personal", &self.personal_account, &self.personal_pot),
-            ("joint", &self.joint_account, &self.joint_pot),
+impl Settings {
+    pub fn destination(&self, allocation: &str) -> Option<Destination> {
+        let (account, pot) = match allocation {
+            "personal" => (&self.personal_account, &self.personal_pot),
+            "joint" => (&self.joint_account, &self.joint_pot),
+            _ => return None,
+        };
+        (!account.is_empty()).then(|| Destination {
+            allocation: allocation.into(),
+            account_id: account.clone(),
+            pot_id: pot.clone(),
+        })
+    }
+
+    fn validate(&self) -> Result<()> {
+        for (account, pot) in [
+            (&self.personal_account, &self.personal_pot),
+            (&self.joint_account, &self.joint_pot),
         ] {
             if account.is_empty() && pot.is_empty() {
                 continue;
             }
-            let destination = Destination {
-                allocation: allocation.into(),
-                account_id: account.clone(),
-                pot_id: pot.clone(),
-            };
-            destination.validate()?;
-            destinations.push(destination);
+            if !valid_id(account, "acc_") || !valid_id(pot, "pot_") {
+                return Err(Error::Invalid(
+                    "Enter a valid Monzo account ID (acc_…) and pot ID (pot_…), or leave both empty."
+                        .into(),
+                ));
+            }
         }
-        if destinations.len() == 2
+        if !self.personal_account.is_empty()
+            && !self.joint_account.is_empty()
             && (self.personal_account == self.joint_account || self.personal_pot == self.joint_pot)
         {
             return Err(Error::Invalid(
                 "Personal and Joint must use different accounts and pots.".into(),
             ));
         }
-        Ok(destinations)
-    }
-
-    pub fn targets(&self, summary: &QueueSummary) -> Result<Vec<(Destination, i64)>> {
-        let destinations = self.destinations()?;
-        let mut targets = Vec::new();
-        for (allocation, count, total) in [
-            ("personal", summary.personal_count, summary.personal_pence),
-            ("joint", summary.joint_count, summary.joint_pence),
-        ] {
-            if count == 0 {
-                continue;
-            }
-            let destination = destinations.iter().find(|d| d.allocation == allocation)
-                .ok_or_else(|| Error::Invalid(format!("Save the {allocation} account and pot IDs in Configuration before running recon.")))?;
-            targets.push((destination.clone(), total));
-        }
-        Ok(targets)
+        Ok(())
     }
 }
 
 impl Store {
-    pub fn destination_settings(&self) -> Result<DestinationSettings> {
+    pub fn settings(&self) -> Result<Settings> {
         Ok(self.db.query_row(
-            "SELECT version,personal_account,personal_pot,joint_account,joint_pot FROM destination_settings ORDER BY version DESC LIMIT 1", [],
-            |r| Ok(DestinationSettings {version:r.get(0)?,personal_account:r.get(1)?,personal_pot:r.get(2)?,joint_account:r.get(3)?,joint_pot:r.get(4)?}),
-        ).optional()?.unwrap_or_default())
+            "SELECT version,personal_account,personal_pot,joint_account,joint_pot FROM settings WHERE id=1",
+            [],
+            |r| {
+                Ok(Settings {
+                    version: r.get(0)?,
+                    personal_account: r.get(1)?,
+                    personal_pot: r.get(2)?,
+                    joint_account: r.get(3)?,
+                    joint_pot: r.get(4)?,
+                })
+            },
+        )?)
     }
 
-    pub fn save_destination_settings(&mut self, mut settings: DestinationSettings) -> Result<()> {
+    pub fn save_settings(&mut self, mut settings: Settings) -> Result<()> {
         for value in [
             &mut settings.personal_account,
             &mut settings.personal_pot,
@@ -74,16 +95,21 @@ impl Store {
         ] {
             *value = value.trim().to_owned();
         }
-        settings.destinations()?;
-        self.backup()?;
+        settings.validate()?;
         self.atomic(|s| {
-            let current = s.destination_settings()?;
-            if settings.version != current.version { return Err(Error::Stale); }
-            if settings == current { return Ok(()); }
-            s.db.execute(
-                "INSERT INTO destination_settings(version,personal_account,personal_pot,joint_account,joint_pot) VALUES(?1,?2,?3,?4,?5)",
-                params![current.version+1,settings.personal_account,settings.personal_pot,settings.joint_account,settings.joint_pot],
+            let changed = s.db.execute(
+                "UPDATE settings SET version=version+1,personal_account=?2,personal_pot=?3,joint_account=?4,joint_pot=?5 WHERE id=1 AND version=?1",
+                params![
+                    settings.version,
+                    settings.personal_account,
+                    settings.personal_pot,
+                    settings.joint_account,
+                    settings.joint_pot
+                ],
             )?;
+            if changed == 0 {
+                return Err(Error::Stale);
+            }
             Ok(())
         })
     }

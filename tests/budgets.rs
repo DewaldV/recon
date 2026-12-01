@@ -1,20 +1,31 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use recon::{
     Error,
     budgets::{Budget, Period, money, parse_amount},
-    review::Change,
     storage::Store,
+    transactions::Edit,
 };
 use rusqlite::{Connection, params};
 
 fn date(value: &str) -> NaiveDate {
     NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap()
 }
-fn apply(store: &mut Store, change: Change) {
-    let token = store.stage_review(change).unwrap();
-    store.commit_review(&token, &BTreeSet::new(), true).unwrap();
+fn edit(store: &mut Store, id: i64, account: &str, category: &str, handling: &str) {
+    let t = store.transaction(id).unwrap();
+    store
+        .edit_transaction(Edit {
+            id,
+            version: t.version,
+            account: account.into(),
+            category: category.into(),
+            description: t.description,
+            handling: handling.into(),
+            remember_default: false,
+            remember_account: false,
+        })
+        .unwrap();
 }
 fn budget(account: &str, day: u32, limits: &[(&str, i64)]) -> Budget {
     Budget {
@@ -103,7 +114,7 @@ fn plans_are_independent_versioned_atomic_and_survive_restart_and_backup() {
     store.save_budget(saved.clone()).unwrap();
     assert_eq!(store.budget("personal").unwrap().version, 1);
     let db = Connection::open(dir.path().join("recon.sqlite3")).unwrap();
-    db.execute_batch("CREATE TRIGGER fail_budget BEFORE INSERT ON budget_limits BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER fail_budget BEFORE INSERT ON budget_amounts BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;").unwrap();
     let mut next = saved.clone();
     next.limits = BTreeMap::from([("New category".into(), 100)]);
     assert!(store.save_budget(next.clone()).is_err());
@@ -135,11 +146,6 @@ fn plans_are_independent_versioned_atomic_and_survive_restart_and_backup() {
             .unwrap(),
         saved
     );
-    assert!(
-        db.execute("UPDATE budget_versions SET start_day=1", [])
-            .is_err()
-    );
-    assert!(db.execute("DELETE FROM budget_limits", []).is_err());
 }
 
 #[test]
@@ -164,86 +170,75 @@ fn invalid_plans_cannot_partially_save_or_create_categories() {
 }
 
 #[test]
-fn spending_uses_effective_fields_transaction_dates_and_unique_purchases_in_all_funding_states() {
+fn spending_counts_every_status_by_transaction_date_and_credits_reduce_categories() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let source = include_str!("fixtures/virgin-first.csv");
-    store.import("first.csv", source.as_bytes()).unwrap();
     store
-        .import("overlap.csv", format!("{source}\n").as_bytes())
+        .save_merchant_default("SYNTHETIC SHOP", "Shopping", "Purchase")
         .unwrap();
-    apply(
-        &mut store,
-        Change::Default {
-            merchant: "SYNTHETIC SHOP".into(),
-            category: "Shopping".into(),
-            description: "Purchase".into(),
-        },
-    );
-    apply(
-        &mut store,
-        Change::Alias {
-            merchant: "Alias shop".into(),
-            target: "SYNTHETIC SHOP".into(),
-        },
-    );
-    apply(
-        &mut store,
-        Change::AccountRule {
-            merchant: "SYNTHETIC SHOP".into(),
-            card: String::new(),
-            account: "personal".into(),
-        },
-    );
-    // Explicit account and category choices win over merchant defaults.
-    store.decide(2, 0, "joint").unwrap();
-    apply(
-        &mut store,
-        Change::Details {
-            ids: vec![2],
-            category: "Groceries".into(),
-            description: "Joint groceries".into(),
-        },
-    );
-    apply(
-        &mut store,
-        Change::Handling {
-            ids: vec![1],
-            state: "external".into(),
-            reason: "Already funded externally".into(),
-            reopen: false,
-        },
-    );
+    store.save_rule("SYNTHETIC SHOP", "", "personal").unwrap();
+    store
+        .import_csv(include_bytes!("fixtures/virgin-first.csv"), false)
+        .unwrap();
+    edit(&mut store, 2, "joint", "Groceries", "open");
+    edit(&mut store, 1, "personal", "Shopping", "external");
     let db = Connection::open(dir.path().join("recon.sqlite3")).unwrap();
-    for (id, when, merchant, amount) in [
-        (3, "2026-09-25", "Alias shop", 100), // inclusive start
-        (4, "2026-10-24", "Unknown", 200),    // uncategorised, allocated
-        (5, "2026-10-25", "Alias shop", 800), // exclusive end
-        (6, "2026-09-24", "Alias shop", 900), // prior period despite posting in this one
-        (7, "2026-10-01", "Unallocated", 300),
-        (8, "2026-10-02", "Unplanned", 400),
+    db.execute(
+        "INSERT INTO categories(name,normalized) VALUES('Dining','dining')",
+        [],
+    )
+    .unwrap();
+    for (reference, when, amount, account, category, handling) in [
+        (
+            "x3",
+            "2026-09-25",
+            100,
+            Some("personal"),
+            Some("Shopping"),
+            "ignored",
+        ), // inclusive start
+        ("x4", "2026-10-24", 200, Some("personal"), None, "open"), // uncategorised
+        (
+            "x5",
+            "2026-10-25",
+            800,
+            Some("personal"),
+            Some("Shopping"),
+            "open",
+        ), // exclusive end
+        (
+            "x6",
+            "2026-09-24",
+            900,
+            Some("personal"),
+            Some("Shopping"),
+            "open",
+        ), // prior period
+        ("x7", "2026-10-01", 300, None, None, "open"),             // unallocated
+        (
+            "x8",
+            "2026-10-02",
+            400,
+            Some("personal"),
+            Some("Dining"),
+            "open",
+        ),
+        (
+            "x9",
+            "2026-10-03",
+            -50,
+            Some("personal"),
+            Some("Shopping"),
+            "open",
+        ), // refund
     ] {
-        db.execute("INSERT INTO purchases(id,source_account_id,reference,transaction_date,posting_date,amount_pence,currency,merchant,card_used,original_currency) VALUES(?1,1,?2,?3,'2026-10-25',?4,'GBP',?5,'0000','GBP')", params![id,format!("extra-{id}"),when,amount,merchant]).unwrap();
+        db.execute(
+            "INSERT INTO transactions(reference,kind,transaction_date,posting_date,amount_pence,original_currency,merchant,card,account,category,handling)
+             VALUES(?1,CASE WHEN ?3<0 THEN 'credit' ELSE 'purchase' END,?2,'2026-10-25',?3,'GBP','Other','0000',?4,?5,?6)",
+            params![reference, when, amount, account, category, handling],
+        )
+        .unwrap();
     }
-    store.decide(4, 0, "personal").unwrap();
-    store.decide(8, 0, "personal").unwrap();
-    apply(
-        &mut store,
-        Change::Details {
-            ids: vec![8],
-            category: "Dining".into(),
-            description: "Unbudgeted dinner".into(),
-        },
-    );
-    apply(
-        &mut store,
-        Change::Handling {
-            ids: vec![3],
-            state: "excluded".into(),
-            reason: "Excluded from funding".into(),
-            reopen: false,
-        },
-    );
     store
         .save_budget(budget(
             "personal",
@@ -263,16 +258,16 @@ fn spending_uses_effective_fields_transaction_dates_and_unique_purchases_in_all_
             personal.unbudgeted,
             personal.unallocated_pence
         ),
-        (11000, 1934, 334, 600, 300)
+        (11000, 1884, 284, 600, 300)
     );
-    assert_eq!(personal.unallocated[0].id, 7);
+    assert_eq!(personal.unallocated[0].reference, "x7");
     let shopping = personal
         .categories
         .iter()
         .find(|r| r.category == "Shopping")
         .unwrap();
-    assert_eq!(shopping.purchases.len(), 2);
-    assert_eq!(shopping.balance(), "-3.34");
+    assert_eq!(shopping.purchases.len(), 3);
+    assert_eq!(shopping.balance(), "-2.84");
     assert_eq!(shopping.status(), "Over budget");
     assert!(
         personal
@@ -295,38 +290,5 @@ fn spending_uses_effective_fields_transaction_dates_and_unique_purchases_in_all_
     next.limits.insert("Dining".into(), 0);
     store.save_budget(next).unwrap();
     let next = store.spending("personal", date("2026-10-10")).unwrap();
-    assert_eq!((next.over, next.unbudgeted), (734, 200));
-    // Conflicting observations flag the canonical value instead of double counting.
-    store
-        .import("conflict.csv", source.replace("12.34", "99.00").as_bytes())
-        .unwrap();
-    let conflicted = store.spending("personal", date("2026-10-10")).unwrap();
-    assert_eq!((conflicted.conflicts, conflicted.spent), (1, 1934));
-}
-
-#[test]
-fn upgrading_existing_ledger_preserves_purchases_and_takes_a_pre_migration_backup() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
-    store
-        .import("first.csv", include_bytes!("fixtures/virgin-first.csv"))
-        .unwrap();
-    drop(store);
-    let db = Connection::open(dir.path().join("recon.sqlite3")).unwrap();
-    db.execute_batch(
-        "DROP TABLE budget_limits; DROP TABLE budget_versions; PRAGMA user_version=10;",
-    )
-    .unwrap();
-    let before = std::fs::read_dir(dir.path().join("backups"))
-        .unwrap()
-        .count();
-    let store = Store::open(dir.path()).unwrap();
-    assert_eq!(store.detail_rows().unwrap().len(), 2);
-    assert_eq!(store.budget("joint").unwrap().version, 0);
-    assert_eq!(
-        std::fs::read_dir(dir.path().join("backups"))
-            .unwrap()
-            .count(),
-        before + 1
-    );
+    assert_eq!((next.over, next.unbudgeted), (684, 200));
 }

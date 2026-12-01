@@ -1,7 +1,7 @@
 # Workflow improvements
 
 Candidates for making import, review, and execution faster. Core gaps are listed
-under [remaining work](single-queue-workflow.md#remaining-work).
+under [remaining work](simplification-plan.md).
 
 Prioritise the [reliability improvement plan](reliability-improvement-plan.md),
 especially transaction correlation and note recovery, before these convenience features.

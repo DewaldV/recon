@@ -1,7 +1,7 @@
 # Phase 2: Monzo execution
 
 Delivery summary of the original execution plan. For operator actions, see
-[Run and resume](single-queue-workflow.md#run-and-resume). D026–D029 record the
+[Run and resume](workflow.md#run-and-resume). D026–D029 record the
 queue, credential, note-recovery, and restore decisions.
 
 ## Delivered
