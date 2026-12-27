@@ -29,8 +29,8 @@ validation, discard, limits and expiry), import and re-import, HTMX quick edits,
 catalogue defaults, bulk edits, handling, account rules, settings, run preview,
 budgets (start days, period navigation, persistence and mobile layout), and the
 pending-transfer recovery page, the Monzo connect step and its callback page.
-Browser checks use a synthetic Monzo client and never contact Monzo. OAuth tests
-run against a local mock of Monzo.
+Browser checks use a synthetic Monzo client and never contact Monzo. OAuth and
+sync tests run against a local mock of Monzo.
 
 `recon-coverage` uses devenv's `cargo-llvm-cov` and matching LLVM tools. Open
 `target/llvm-cov/html/index.html` for per-file line, function, and region coverage.

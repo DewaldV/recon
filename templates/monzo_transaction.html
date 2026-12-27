@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ t.name }}</h1>
+<p>{{ t.date }} · <span class="amount{% if t.is_credit() %} credit{% endif %}">£{{ t.amount() }}</span> · Monzo {% if t.account == "joint" %}Joint{% else %}Personal{% endif %}{% if t.pending %} · pending{% endif %}</p>
+<p class="muted">{{ t.detail }}</p>
+<form method="post" action="/monzo/{{ t.id }}" class="panel">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ t.version }}"><input type="hidden" name="show" value="{% if t.counted %}counted{% else %}excluded{% endif %}"><input type="hidden" name="account" value="{{ t.account }}">
+  <label>Budget <select name="treatment"><option value="counted"{% if t.counted %} selected{% endif %}>Count in budget</option><option value="excluded"{% if !t.counted %} selected{% endif %}>Don't count</option></select></label>
+  <label>Category <input name="category" value="{{ t.category }}" list="categories" maxlength="200"></label>
+  <label><input type="checkbox" name="remember"> Same for this payee's other payments</label>
+  <button>Save</button> <a href="/monzo">Back to Monzo transactions</a>
+</form>
+<datalist id="categories">{% for name in categories %}<option value="{{ name }}">{% endfor %}</datalist>
+{% endblock %}

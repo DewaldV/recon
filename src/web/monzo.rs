@@ -1,4 +1,4 @@
-//! Connecting to Monzo with OAuth before running transfers.
+//! Connecting to Monzo with OAuth before running transfers or syncing.
 use std::time::{Duration, Instant};
 
 use askama::Template;
@@ -18,10 +18,13 @@ use crate::{
 
 /// How long a started Monzo login stays valid.
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// Monzo lists history older than 90 days only this soon after a login.
+const FULL_HISTORY: Duration = Duration::from_secs(5 * 60);
 
 pub(super) struct Connection {
     token: Zeroizing<String>,
     expires: Instant,
+    started: Instant,
 }
 
 /// What the Run and transfer pages show about the Monzo connection.
@@ -61,6 +64,14 @@ impl AppState {
         }
     }
 
+    /// Whether Monzo still lists this connection's full history.
+    pub(super) fn monzo_login_is_fresh(&self) -> bool {
+        self.0.monzo.lock().is_ok_and(|c| {
+            c.as_ref()
+                .is_some_and(|c| c.started.elapsed() < FULL_HISTORY)
+        })
+    }
+
     pub(super) fn monzo_status(&self) -> Status {
         let now = Instant::now();
         let left = self
@@ -82,8 +93,11 @@ impl AppState {
     }
 }
 
-/// Only return to the Run page or a transfer page.
+/// Only return to the Run page, the Monzo page or a transfer page.
 fn return_path(value: &str) -> Result<String> {
+    if value == "/monzo" {
+        return Ok(value.into());
+    }
     match value.strip_prefix("/transfers/") {
         Some(id) => Ok(format!("/transfers/{}", transfer_id(id)?)),
         None => Ok("/run".into()),
@@ -192,6 +206,7 @@ pub(super) async fn complete(
         }
     };
     let credentials = state.credentials()?;
+    let started = Instant::now();
     let token = oauth::exchange(
         &credentials,
         &state.0.config.monzo_api,
@@ -201,6 +216,7 @@ pub(super) async fn complete(
     .await?;
     *state.0.monzo.lock().map_err(|_| Error::Worker)? = Some(Connection {
         token: token.access,
+        started,
         // Leave a margin so a run never starts on a token about to expire.
         expires: Instant::now() + token.expires_in.saturating_sub(Duration::from_secs(120)),
     });

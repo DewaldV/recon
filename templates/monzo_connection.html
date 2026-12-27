@@ -5,7 +5,7 @@
   <form method="post" action="/monzo/disconnect"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button class="secondary">Disconnect</button></form>
   {% else %}
   <h2>Connect to Monzo</h2>
-  <p>Recon needs your permission to move money. Connecting opens Monzo's login, which emails you a link. Open it in this browser, then approve Recon in the Monzo app.</p>
+  <p>Recon needs your permission to read your accounts and send transfers. Connecting opens Monzo's login, which emails you a link. Open it in this browser, then approve Recon in the Monzo app.</p>
   {% if monzo.problem.is_empty() %}
   <form method="post" action="/monzo/connect"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button>Connect to Monzo</button></form>
   {% else %}<p class="warning">{{ monzo.problem }}</p>{% endif %}

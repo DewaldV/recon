@@ -5,7 +5,9 @@ use chrono::{Datelike, Months, NaiveDate};
 use rusqlite::{OptionalExtension, params};
 
 pub use crate::transactions::money;
-use crate::{Error, Result, merchants::normalize, storage::Store, transactions::Transaction};
+use crate::{
+    Error, Result, bank::Coverage, merchants::normalize, storage::Store, transactions::Transaction,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Budget {
@@ -95,11 +97,25 @@ fn boundary(first: NaiveDate, day: u32) -> NaiveDate {
     first.with_day(day.min(last)).unwrap()
 }
 
+/// One line of spending, from a card CSV or a Monzo account.
+pub struct Purchase {
+    pub link: String,
+    pub date: String,
+    pub name: String,
+    pub amount_pence: i64,
+    pub source: &'static str,
+}
+impl Purchase {
+    pub fn amount(&self) -> String {
+        money(self.amount_pence)
+    }
+}
+
 pub struct CategorySpending {
     pub category: String,
     pub limit: Option<i64>,
     pub spent: i64,
-    pub purchases: Vec<Transaction>,
+    pub purchases: Vec<Purchase>,
 }
 impl CategorySpending {
     pub fn label(&self) -> &str {
@@ -154,6 +170,8 @@ pub struct Spending {
     pub unbudgeted: i64,
     pub over: i64,
     pub unallocated_pence: i64,
+    /// How much of this account's Monzo history is downloaded, if any.
+    pub coverage: Option<Coverage>,
 }
 
 fn add(total: &mut i64, amount: i64) -> Result<()> {
@@ -265,7 +283,12 @@ impl Store {
             unbudgeted: 0,
             over: 0,
             unallocated_pence: 0,
+            coverage: self
+                .coverage()?
+                .into_iter()
+                .find(|c| c.account == allocation),
         };
+        let mut purchases = Vec::new();
         for row in self.transactions()? {
             if !result.period.includes(&row.date) {
                 continue;
@@ -274,18 +297,42 @@ impl Store {
                 add(&mut result.unallocated_pence, row.amount_pence)?;
                 result.unallocated.push(row);
             } else if row.account == allocation {
-                let category =
-                    categories
-                        .entry(row.category.clone())
-                        .or_insert_with(|| CategorySpending {
-                            category: row.category.clone(),
-                            limit: None,
-                            spent: 0,
-                            purchases: Vec::new(),
-                        });
-                add(&mut category.spent, row.amount_pence)?;
-                category.purchases.push(row);
+                purchases.push((
+                    row.category.clone(),
+                    Purchase {
+                        link: format!("/transactions/{}", row.id),
+                        date: row.date,
+                        name: row.merchant,
+                        amount_pence: row.amount_pence,
+                        source: "Card",
+                    },
+                ));
             }
+        }
+        for row in self.bank_spending(allocation, result.period.start, result.period.end)? {
+            purchases.push((
+                row.category,
+                Purchase {
+                    link: format!("/monzo/{}", row.id),
+                    date: row.date,
+                    name: row.name,
+                    amount_pence: row.amount_pence,
+                    source: "Monzo",
+                },
+            ));
+        }
+        purchases.sort_by(|a, b| b.1.date.cmp(&a.1.date));
+        for (name, purchase) in purchases {
+            let category = categories
+                .entry(name.clone())
+                .or_insert_with(|| CategorySpending {
+                    category: name,
+                    limit: None,
+                    spent: 0,
+                    purchases: Vec::new(),
+                });
+            add(&mut category.spent, purchase.amount_pence)?;
+            category.purchases.push(purchase);
         }
         for category in categories.into_values() {
             add(&mut result.spent, category.spent)?;

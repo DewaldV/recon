@@ -227,6 +227,20 @@ Refines D034's matching and cancellation behaviour:
   existing transfers as submitted.
 - Destination changes invalidate the run preview as well as changes to its totals.
 
+### D037 — Monzo transactions in budgets (agreed, 2026-12-27)
+
+- Monzo history lives in `bank_transactions`, separate from the card ledger, so it
+  can't be reviewed for funding or included in a run. Budgets add up both sources.
+- Money out and card refunds count. Pot transfers, other money in and
+  repayments to Virgin Money don't: the card purchases are already included.
+- Categories come from merchant defaults, then Monzo's category when it matches an
+  existing one. Anything else waits for a category. A choice can be remembered per
+  payee and account.
+- The Personal payment to Joint counts as `bills` in Personal. Money arriving in
+  Joint isn't spending and doesn't reduce it.
+- Syncing is manual and uses the in-memory connection (D035). The first sync starts
+  at the earliest card transaction; later ones re-read 30 days before the last sync.
+
 ## Remaining open decisions
 
 - Merchant pattern/rule language and historical suggestion thresholds.

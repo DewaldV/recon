@@ -12,6 +12,8 @@
   </form>
   <nav aria-label="Period navigation"><a href="/budgets?account={{ spending.budget.allocation }}&amp;date={{ spending.period.previous() }}">← Previous period</a><a href="/budgets?account={{ spending.budget.allocation }}">Current period</a><a href="/budgets?account={{ spending.budget.allocation }}&amp;date={{ spending.period.end }}">Next period →</a></nav>
 </section>
+{% if let Some(c) = spending.coverage %}<p{% if c.from > spending.period.start %} class="notice"{% endif %}>Includes {{ name }} Monzo spending from {{ c.from }}, last synced {{ c.synced() }}. <a href="/monzo?account={{ spending.budget.allocation }}">Review or sync</a></p>
+{% else %}<p class="notice">Card purchases only. <a href="/monzo">Sync Monzo</a> to include spending from your {{ name }} account.</p>{% endif %}
 <div class="summary-grid">
   <div class="panel metric"><span>Budgeted</span><strong>£{{ planned }}</strong></div>
   <div class="panel metric"><span>Spent</span><strong>£{{ used }}</strong></div>
@@ -26,7 +28,7 @@
   <tbody>{% for row in spending.categories %}<tr>
     <td><strong>{{ row.label() }}</strong>
       {% if !row.purchases.is_empty() %}<details class="budget-purchases"><summary>{{ row.purchases.len() }} purchases</summary><ul>
-        {% for purchase in row.purchases %}<li><a href="/transactions/{{ purchase.id }}">{{ purchase.date }} · {{ purchase.merchant }} · £{{ purchase.amount() }}</a></li>{% endfor %}
+        {% for purchase in row.purchases %}<li><a href="{{ purchase.link }}">{{ purchase.date }} · {{ purchase.name }} · £{{ purchase.amount() }}</a> <small class="muted">{{ purchase.source }}</small></li>{% endfor %}
       </ul></details>{% else %}<small class="reference">No purchases this period</small>{% endif %}
     </td>
     <td class="amount">{% if row.limit.is_some() %}£{% endif %}{{ row.budget() }}</td><td class="amount">£{{ row.used() }}</td><td class="amount">{% if row.limit.is_some() %}£{% endif %}{{ row.balance() }}</td>
@@ -43,7 +45,8 @@
 </section>
 <details class="panel"><summary>How these totals work</summary>
   <p>Totals count each imported transaction once, by transaction date, account and category. Credits and refunds reduce spending in their category. Every status counts, including funded, done and ignored: whether Recon funds a transaction doesn't change whether it was spent.</p>
-  <p>Pending transactions and card payments are not imported, so they are not included.</p>
+  <p>Monzo spending comes from the <a href="/monzo">Monzo</a> page and includes pending payments. Pot transfers, money in and anything set to Don't count are left out.</p>
+  <p>Pending card transactions and card repayments in the CSV are not imported, so they are not included.</p>
   <p>The current recurring budget is applied to every period, with no rollover. Remaining overall can be positive while individual categories are over budget. Personal and Joint may have different period boundaries; unallocated purchases appear in either view when they fall within its dates.</p>
 </details>
 {% endblock %}

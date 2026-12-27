@@ -22,6 +22,7 @@ use tokio::sync::Semaphore;
 
 use crate::{Error, Result, importer::MAX_UPLOAD, storage::Store, transactions::ImportResult};
 mod auth;
+mod bank;
 mod budgets;
 mod merchants;
 mod monzo;
@@ -46,7 +47,7 @@ struct Inner {
     csrf: String,
     execution: Arc<Semaphore>,
     csp: HeaderValue,
-    /// The Monzo connection for running transfers. Memory only; gone on restart.
+    /// The Monzo connection for transfers and syncing. Memory only; gone on restart.
     monzo: Mutex<Option<monzo::Connection>>,
     /// A Monzo login in progress: state nonce, page to return to, start time.
     oauth: Mutex<Option<(String, String, Instant)>>,
@@ -125,7 +126,7 @@ impl AppState {
             .execution
             .clone()
             .try_acquire_owned()
-            .map_err(|_| Error::Invalid("A transfer is already being sent.".into()))
+            .map_err(|_| Error::Invalid("A transfer or Monzo sync is already in progress.".into()))
     }
 
     async fn work<T: Send + 'static>(
@@ -225,6 +226,9 @@ pub fn router(state: AppState) -> Router {
         .route(crate::oauth::CALLBACK, get(monzo::callback))
         .route("/monzo/complete", post(monzo::complete))
         .route("/monzo/disconnect", post(monzo::disconnect))
+        .route("/monzo", get(bank::page))
+        .route("/monzo/sync", post(bank::sync))
+        .route("/monzo/{id}", get(bank::detail).post(bank::save))
         .route("/run", get(transfers::plan).post(transfers::run))
         .route("/transfers", get(transfers::list))
         .route("/transfers/{id}", get(transfers::detail))

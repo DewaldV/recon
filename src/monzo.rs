@@ -153,6 +153,56 @@ impl Monzo {
             })
     }
 }
+
+impl Monzo {
+    /// An account's transactions with merchant details, for budgets.
+    pub async fn history(
+        &self,
+        account_id: &str,
+        since: DateTime<Utc>,
+    ) -> std::result::Result<Vec<Value>, BankFailure> {
+        self.list(account_id, since, true).await
+    }
+
+    /// Every transaction on the account since a time, oldest first, without repeats.
+    async fn list(
+        &self,
+        account_id: &str,
+        since: DateTime<Utc>,
+        merchants: bool,
+    ) -> std::result::Result<Vec<Value>, BankFailure> {
+        let mut cursor = since.to_rfc3339();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut listed = Vec::new();
+        for _ in 0..100 {
+            let mut fields = vec![
+                ("account_id", account_id.to_owned()),
+                ("since", cursor.clone()),
+                ("limit", "100".into()),
+            ];
+            if merchants {
+                fields.push(("expand[]", "merchant".into()));
+            }
+            let mut page = self.request(Method::GET, "/transactions", &fields).await?;
+            let Value::Array(rows) = page["transactions"].take() else {
+                return Err(BankFailure::Uncertain);
+            };
+            let full = rows.len() >= 100;
+            for tx in rows {
+                let id = tx["id"].as_str().ok_or(BankFailure::Uncertain)?.to_owned();
+                cursor.clone_from(&id);
+                if seen.insert(id) && tx["account_id"].as_str().is_none_or(|a| a == account_id) {
+                    listed.push(tx);
+                }
+            }
+            if !full {
+                return Ok(listed);
+            }
+        }
+        Err(BankFailure::Uncertain)
+    }
+}
+
 impl Bank for Monzo {
     async fn preflight(
         &self,
@@ -280,35 +330,13 @@ impl Bank for Monzo {
         account_id: &str,
         since: DateTime<Utc>,
     ) -> std::result::Result<Vec<BankTransaction>, BankFailure> {
-        let mut cursor = since.to_rfc3339();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut listed = Vec::new();
-        for _ in 0..100 {
-            let page = self
-                .request(
-                    Method::GET,
-                    "/transactions",
-                    &[
-                        ("account_id", account_id.into()),
-                        ("since", cursor.clone()),
-                        ("limit", "100".into()),
-                    ],
-                )
-                .await?;
-            let rows = page["transactions"]
-                .as_array()
-                .ok_or(BankFailure::Uncertain)?;
-            for tx in rows {
-                let id = tx["id"].as_str().ok_or(BankFailure::Uncertain)?;
-                if !seen.insert(id.to_owned()) {
-                    continue;
-                }
-                if tx["account_id"].as_str().is_some_and(|a| a != account_id) {
-                    continue;
-                }
+        self.list(account_id, since, false)
+            .await?
+            .iter()
+            .map(|tx| {
                 let metadata = &tx["metadata"];
-                listed.push(BankTransaction {
-                    id: id.into(),
+                Ok(BankTransaction {
+                    id: tx["id"].as_str().unwrap_or_default().into(),
                     created: tx["created"].as_str().unwrap_or_default().into(),
                     amount: tx["amount"].as_i64().ok_or(BankFailure::Uncertain)?,
                     currency: tx["currency"].as_str().unwrap_or_default().into(),
@@ -319,18 +347,9 @@ impl Bank for Monzo {
                         .unwrap_or_default()
                         .into(),
                     declined: tx["decline_reason"].as_str().is_some_and(|r| !r.is_empty()),
-                });
-            }
-            if rows.len() < 100 {
-                return Ok(listed);
-            }
-            cursor = rows
-                .last()
-                .and_then(|r| r["id"].as_str())
-                .ok_or(BankFailure::Uncertain)?
-                .into();
-        }
-        Err(BankFailure::Uncertain)
+                })
+            })
+            .collect()
     }
 
     async fn annotate(

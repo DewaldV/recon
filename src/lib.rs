@@ -1,3 +1,4 @@
+pub mod bank;
 pub mod budgets;
 pub mod config;
 pub mod importer;

@@ -24,6 +24,7 @@ to domain modules; SQLite work runs on a bounded blocking worker.
 | `src/merchants.rs` | Merchant defaults, aliases, account rules, categories. |
 | `src/transfers.rs`, `src/monzo.rs` | Run plan, transfers, Monzo lookup, deposit and labelling. |
 | `src/settings.rs` | Personal/Joint account and pot destinations. |
+| `src/bank.rs` | Monzo account history for budgets: what counts, categories, syncs. Separate from runs. |
 | `src/budgets.rs` | Recurring Personal/Joint category budgets, custom monthly periods and spending totals. |
 | `src/web/`, `src/web.rs`, `templates/`, `static/` | HTTP interface and assets. |
 | `src/web/auth.rs`, `flake.nix`, `nix/` | Password sessions, proxy origin configuration, packaging and service module. |
@@ -34,8 +35,8 @@ integer pennies; credits are negative. A transfer is one Monzo pot deposit per
 account per run. Its ID is the deposit's deduplication ID and is written to the
 Monzo transaction's metadata, so Monzo is the record of whether it was paid.
 
-Import and review work offline. Running needs a Monzo OAuth connection, made from
-the Run page and held in backend memory only.
+Import and review work offline. Running and syncing Monzo transactions need a Monzo
+OAuth connection, made from the Run or Monzo page and held in backend memory only.
 
 ## Planning and delivery history
 

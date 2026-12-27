@@ -55,6 +55,11 @@ async fn monzo() -> (String, Calls) {
             )
                 .into_response(),
             "/oauth2/logout" => "{}".into_response(),
+            "/transactions" => (
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"transactions":[{"id":"tx_1","created":"2026-10-05T12:00:00Z","amount":-1234,"currency":"GBP","description":"SYNTHETIC GROCER","settled":"2026-10-06T12:00:00Z","scheme":"mastercard","category":"shopping","metadata":{},"merchant":{"id":"merch_1","name":"Synthetic Grocer"}}]}"#,
+            )
+                .into_response(),
             // Monzo blocks data access until the user approves in the app.
             _ => StatusCode::FORBIDDEN.into_response(),
         }
@@ -419,4 +424,73 @@ async fn callback_errors_bad_returns_and_missing_credentials_are_handled() {
 
 async fn app_without_client(api: &str) -> App {
     app(api, None).await
+}
+
+#[tokio::test]
+async fn syncing_downloads_history_into_budgets_without_changing_the_run() {
+    let (api, calls) = monzo().await;
+    let app = app(&api, Some(CLIENT)).await;
+    let csrf = format!("csrf={}", app.csrf);
+    let refused = app.post("/monzo/sync", csrf.clone()).await;
+    assert!(text(refused).await.contains("Connect to Monzo first"));
+    assert!(!app.get("/monzo").await.contains("Sync now"));
+
+    let response = app
+        .post("/monzo/connect", format!("{csrf}&back=/monzo"))
+        .await;
+    let state = response.headers()["location"]
+        .to_str()
+        .unwrap()
+        .rsplit("state=")
+        .next()
+        .unwrap()
+        .to_owned();
+    let response = app
+        .post("/monzo/complete", format!("code=c&state={state}"))
+        .await;
+    assert_eq!(response.headers()["location"], "/monzo?connected=true");
+    let run = |html: String| html.split("name=\"plan\" value=\"").nth(1).unwrap()[..64].to_owned();
+    let before = run(app.get("/run").await);
+
+    assert_eq!(
+        app.post("/monzo/sync", "csrf=bad".into()).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let response = app.post("/monzo/sync", csrf.clone()).await;
+    assert_eq!(response.headers()["location"], "/monzo?added=1");
+    let html = app.get("/monzo?show=counted&account=personal").await;
+    assert!(html.contains("Synthetic Grocer") && html.contains("£12.34"));
+    let html = app.get("/budgets?account=personal&date=2026-10-05").await;
+    assert!(html.contains("href=\"/monzo/1\"") && html.contains("last synced"));
+    assert_eq!(run(app.get("/run").await), before);
+    // Syncing only reads.
+    assert!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(method, path, ..)| method == "GET" || path == "/oauth2/token")
+    );
+
+    let response = app
+        .post(
+            "/monzo/1",
+            format!("{csrf}&version=1&treatment=excluded&category=&show=counted&page=1"),
+        )
+        .await;
+    assert_eq!(
+        response.headers()["location"],
+        "/monzo?show=counted&account=&page=1&updated=0"
+    );
+    let html = app.get("/budgets?account=personal&date=2026-10-05").await;
+    assert!(!html.contains("Synthetic Grocer"));
+    let detail = app.get("/monzo/1").await;
+    assert!(detail.contains("SYNTHETIC GROCER"));
+    let evil = app
+        .post(
+            "/monzo/1",
+            format!("{csrf}&version=2&treatment=excluded&account=x%26y"),
+        )
+        .await;
+    assert_eq!(evil.status(), StatusCode::BAD_REQUEST);
 }

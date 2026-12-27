@@ -100,6 +100,26 @@ an account appear under **Unallocated purchases**.
 The current plan applies to every period you view, including past ones; there is
 no rollover.
 
+### Monzo transactions
+
+Budgets also include spending from your Monzo accounts once you sync it. These
+transactions are only for budgets; runs never include them.
+
+1. Save the account IDs in **Settings**, then open **Monzo** and connect.
+2. Approve Recon in the Monzo app and click **Sync now** straight away. The first
+   sync goes back to your earliest card transaction, and Monzo only allows history
+   older than 90 days in the first 5 minutes after connecting. Later syncs can
+   happen any time, unless you leave it about two months.
+3. Categories come from your merchant defaults, then from Monzo when its category
+   matches one of yours. Categorise the rest under **Needs a category**. **Same for this payee** applies your choice to that payee's other
+   payments, now and on later syncs, except ones you edited individually.
+4. Set transfers to savings and repayments of other cards to **Don't count**.
+   Repayments to Virgin Money are left out already, because the purchases are in
+   your budgets from the card CSV.
+
+Money out and card refunds count. Pot transfers, Virgin Money repayments and other
+money in don't, but you can change any of them. Pending payments are included and updated by later syncs.
+
 ## Run
 
 1. In **Settings**, save the source account ID (`acc_…`) and credit-card pot ID
