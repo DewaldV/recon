@@ -2,8 +2,8 @@
 //!
 //! Each transfer has a uuid. It is the deposit's `dedupe_id` and is written to the
 //! resulting Monzo transaction as `metadata[recon_transfer]`. Recovery repeats the
-//! normal path: look for the transaction, adopt a single unmarked match, or resend
-//! the deposit with the same `dedupe_id`.
+//! normal path: look for the marker, confirm an unmarked match with the user, or
+//! resend with the same `dedupe_id`. Submitted transfers retain their identity.
 use std::{
     collections::BTreeSet,
     future::Future,
@@ -28,7 +28,7 @@ use crate::{
 
 /// Allow for clock differences between Recon and Monzo when matching by time.
 const CLOCK_MARGIN: chrono::Duration = chrono::Duration::minutes(2);
-/// Monzo only lists the last 90 days once a token is more than 5 minutes old.
+/// Monzo only lists the last 90 days once a login is more than 5 minutes old.
 const LOOKBACK_LIMIT: chrono::Duration = chrono::Duration::days(85);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -51,6 +51,7 @@ pub struct Transfer {
     pub candidates: Vec<Candidate>,
     pub created_at: String,
     pub count: usize,
+    pub submitted: bool,
 }
 
 impl Transfer {
@@ -59,6 +60,9 @@ impl Transfer {
     }
     pub fn pending(&self) -> bool {
         self.status == "pending"
+    }
+    pub fn cancellable(&self) -> bool {
+        self.pending() && !self.submitted && self.monzo_transaction_id.is_empty()
     }
     pub fn allocation_name(&self) -> &'static str {
         allocation_name(&self.allocation)
@@ -101,10 +105,12 @@ impl BankFailure {
             Self::Rejected => {
                 "Monzo rejected the request. Check the destination and available funds, then retry."
             }
-            Self::Unauthorized => "Monzo access expired or was denied. Retry with a new token.",
+            Self::Unauthorized => {
+                "Monzo refused access. Approve Recon in the Monzo app (or connect to Monzo again), then retry."
+            }
             Self::RateLimited => "Monzo rate limit reached. Retry in a few minutes.",
             Self::Uncertain => {
-                "Monzo's response was unclear. Retry: Recon checks Monzo first and never pays twice."
+                "Monzo's response was unclear. Retry: Recon checks Monzo first and reuses the original deposit ID."
             }
             Self::Preflight(message) => message,
         }
@@ -230,7 +236,7 @@ fn uuid() -> Result<String> {
 const TRANSFER: &str =
     "SELECT f.id,f.allocation,f.account_id,f.pot_id,f.amount_pence,f.note,f.status,
     coalesce(f.monzo_transaction_id,''),f.message,f.candidates,f.created_at,
-    (SELECT count(*) FROM transactions t WHERE t.transfer_id=f.id) FROM transfers f";
+    (SELECT count(*) FROM transactions t WHERE t.transfer_id=f.id),f.submitted FROM transfers f";
 
 fn map_transfer(r: &rusqlite::Row<'_>) -> rusqlite::Result<Transfer> {
     let candidates: String = r.get(9)?;
@@ -247,6 +253,7 @@ fn map_transfer(r: &rusqlite::Row<'_>) -> rusqlite::Result<Transfer> {
         candidates: serde_json::from_str(&candidates).unwrap_or_default(),
         created_at: r.get(10)?,
         count: r.get(11)?,
+        submitted: r.get(12)?,
     })
 }
 
@@ -281,6 +288,7 @@ impl Store {
         let rows = self.transactions()?;
         let mut totals = ReadyTotals::default();
         let mut hasher = Sha256::new();
+        hasher.update(format!("destinations:{};", settings.version));
         let mut needs_review = 0;
         for t in &rows {
             match t.status() {
@@ -358,7 +366,7 @@ impl Store {
                     item.total.amount()
                 );
                 s.db.execute(
-                    "INSERT INTO transfers(id,allocation,account_id,pot_id,amount_pence,note,status) VALUES(?1,?2,?3,?4,?5,?6,'pending')",
+                    "INSERT INTO transfers(id,allocation,account_id,pot_id,amount_pence,note,status,submitted) VALUES(?1,?2,?3,?4,?5,?6,'pending',0)",
                     params![id, item.allocation, destination.account_id, destination.pot_id, item.total.pence, note],
                 )?;
                 let linked = s.db.execute(
@@ -421,12 +429,38 @@ impl Store {
         Ok(())
     }
 
-    /// Remove a pending transfer Monzo has no record of. Its items become ready again.
+    /// Persist intent before the network call, including calls that time out or crash.
+    fn mark_submitted(&mut self, id: &str) -> Result<()> {
+        if self.db.execute(
+            "UPDATE transfers SET submitted=1 WHERE id=?1 AND status='pending'",
+            [id],
+        )? != 1
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
+    /// Keep the user's correlation even if annotating Monzo fails or times out.
+    fn select_transaction(&mut self, id: &str, transaction: &str) -> Result<()> {
+        if self.db.execute(
+            "UPDATE transfers SET monzo_transaction_id=?2 WHERE id=?1 AND status='pending'
+             AND (monzo_transaction_id IS NULL OR monzo_transaction_id=?2)",
+            params![id, transaction],
+        )? != 1
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
+    /// Remove an unsubmitted transfer with no bank match. Its items become ready again.
     pub(crate) fn delete_pending_transfer(&mut self, id: &str) -> Result<()> {
         self.atomic(|s| {
-            if s.transfer(id)?.status != "pending" {
+            if !s.transfer(id)?.cancellable() {
                 return Err(Error::Invalid(
-                    "Only a pending transfer can be cancelled.".into(),
+                    "Only an unsubmitted transfer can be cancelled. Retry with its original ID."
+                        .into(),
                 ));
             }
             s.db.execute(
@@ -559,25 +593,41 @@ pub async fn send<B: Bank>(
     stopping: &AtomicBool,
 ) -> Result<()> {
     let key = id.to_owned();
-    let (transfer, known) = storage(store.clone(), move |s| {
+    let (transfer, mut known) = storage(store.clone(), move |s| {
         Ok((s.transfer(&key)?, s.known_bank_transactions()?))
     })
     .await?;
     if !transfer.pending() {
         return Ok(());
     }
+    known.remove(&transfer.monzo_transaction_id);
     check_shutdown(stopping)?;
     let since = timestamp(&transfer.created_at)? - CLOCK_MARGIN;
-    let result: std::result::Result<Outcome, BankFailure> = async {
-        let listed = bank.transactions(&transfer.account_id, since).await?;
-        if let Some(outcome) = settle(bank, &transfer, &listed, &known).await? {
+    let result: Result<Outcome> = async {
+        let listed = bank
+            .transactions(&transfer.account_id, since)
+            .await
+            .map_err(bank_error)?;
+        if let Some(outcome) = settle(bank, &transfer, &listed, &known)
+            .await
+            .map_err(bank_error)?
+        {
             return Ok(outcome);
         }
-        bank.deposit(&transfer).await?;
+        let key = transfer.id.clone();
+        storage(store.clone(), move |s| s.mark_submitted(&key)).await?;
+        check_shutdown(stopping)?;
+        bank.deposit(&transfer).await.map_err(bank_error)?;
         for _ in 0..5 {
             tokio::time::sleep(bank.poll_delay()).await;
-            let listed = bank.transactions(&transfer.account_id, since).await?;
-            if let Some(outcome) = settle(bank, &transfer, &listed, &known).await? {
+            let listed = bank
+                .transactions(&transfer.account_id, since)
+                .await
+                .map_err(bank_error)?;
+            if let Some(outcome) = settle(bank, &transfer, &listed, &known)
+                .await
+                .map_err(bank_error)?
+            {
                 return Ok(outcome);
             }
         }
@@ -589,18 +639,18 @@ pub async fn send<B: Bank>(
         Ok(Outcome::Confirmed(transaction)) => {
             storage(store, move |s| s.confirm_transfer(&key, &transaction)).await
         }
-        Ok(Outcome::Ambiguous(candidates)) => {
-            let message = "Monzo shows more than one pot transfer that could be this one. Choose the right one below.";
+        Ok(Outcome::NeedsConfirmation(candidates)) => {
+            let message = "Confirm which Monzo pot transfer is this one. Matching the amount and time alone doesn't establish its identity.";
             storage(store, move |s| s.note_transfer(&key, message, &candidates)).await?;
             Err(Error::Invalid(message.into()))
         }
         Ok(Outcome::NotListed) => {
-            let message = "Monzo accepted the deposit but hasn't listed it yet. Retry in a minute: Recon checks Monzo first and never pays twice.";
+            let message = "Monzo hasn't listed this transfer yet. Retry in a minute: Recon keeps your choice and reuses the original deposit ID.";
             storage(store, move |s| s.note_transfer(&key, message, &[])).await?;
             Err(Error::Invalid(message.into()))
         }
         Err(failure) => {
-            let message = failure.message().to_owned();
+            let message = failure.to_string();
             let saved = message.clone();
             storage(store, move |s| s.note_transfer(&key, &saved, &[])).await?;
             Err(Error::Invalid(message))
@@ -610,11 +660,11 @@ pub async fn send<B: Bank>(
 
 enum Outcome {
     Confirmed(String),
-    Ambiguous(Vec<Candidate>),
+    NeedsConfirmation(Vec<Candidate>),
     NotListed,
 }
 
-/// Confirm a marked transaction, or mark and confirm a single unmarked match.
+/// Only a marker or the user's persisted choice establishes the transaction's identity.
 async fn settle<B: Bank>(
     bank: &B,
     transfer: &Transfer,
@@ -623,12 +673,23 @@ async fn settle<B: Bank>(
 ) -> std::result::Result<Option<Outcome>, BankFailure> {
     match lookup(transfer, listed, known) {
         Lookup::Marked(tx) => Ok(Some(Outcome::Confirmed(tx))),
-        Lookup::Unmarked(candidates) if candidates.len() == 1 => {
-            bank.annotate(transfer, &candidates[0].id).await?;
-            Ok(Some(Outcome::Confirmed(candidates[0].id.clone())))
+        Lookup::Unmarked(candidates) if !transfer.monzo_transaction_id.is_empty() => {
+            if candidates
+                .iter()
+                .any(|c| c.id == transfer.monzo_transaction_id)
+            {
+                bank.annotate(transfer, &transfer.monzo_transaction_id)
+                    .await?;
+                Ok(Some(Outcome::Confirmed(
+                    transfer.monzo_transaction_id.clone(),
+                )))
+            } else {
+                // Do not submit another deposit when the chosen receipt disappears.
+                Ok(Some(Outcome::NotListed))
+            }
         }
-        Lookup::Unmarked(candidates) if candidates.len() > 1 => {
-            Ok(Some(Outcome::Ambiguous(candidates)))
+        Lookup::Unmarked(candidates) if !candidates.is_empty() => {
+            Ok(Some(Outcome::NeedsConfirmation(candidates)))
         }
         Lookup::Unmarked(_) => Ok(None),
     }
@@ -642,13 +703,20 @@ pub async fn choose<B: Bank>(
     transaction: &str,
 ) -> Result<()> {
     let key = id.to_owned();
-    let (transfer, known) = storage(store.clone(), move |s| {
+    let (transfer, mut known) = storage(store.clone(), move |s| {
         Ok((s.transfer(&key)?, s.known_bank_transactions()?))
     })
     .await?;
     if !transfer.pending() {
         return Err(Error::Invalid("This transfer is no longer pending.".into()));
     }
+    if !transfer.monzo_transaction_id.is_empty() && transfer.monzo_transaction_id != transaction {
+        return Err(Error::Invalid(
+            "This transfer already has a chosen Monzo transaction. Retry it to finish labelling."
+                .into(),
+        ));
+    }
+    known.remove(&transfer.monzo_transaction_id);
     let since = timestamp(&transfer.created_at)? - CLOCK_MARGIN;
     let listed = bank
         .transactions(&transfer.account_id, since)
@@ -664,6 +732,12 @@ pub async fn choose<B: Bank>(
                 .into(),
         ));
     }
+    let key = id.to_owned();
+    let selected = transaction.to_owned();
+    storage(store.clone(), move |s| {
+        s.select_transaction(&key, &selected)
+    })
+    .await?;
     bank.annotate(&transfer, transaction)
         .await
         .map_err(bank_error)?;
@@ -672,16 +746,16 @@ pub async fn choose<B: Bank>(
     storage(store, move |s| s.confirm_transfer(&key, &transaction)).await
 }
 
-/// Cancel a pending transfer, but only after Monzo confirms nothing was paid for it.
+/// Cancel only before submission, with no matching transaction in Monzo.
 pub async fn cancel<B: Bank>(store: Arc<Mutex<Store>>, bank: &B, id: &str) -> Result<()> {
     let key = id.to_owned();
     let (transfer, known) = storage(store.clone(), move |s| {
         Ok((s.transfer(&key)?, s.known_bank_transactions()?))
     })
     .await?;
-    if !transfer.pending() {
+    if !transfer.cancellable() {
         return Err(Error::Invalid(
-            "Only a pending transfer can be cancelled.".into(),
+            "This transfer may already have reached Monzo and can't be cancelled. Retry with its original ID.".into(),
         ));
     }
     let since = timestamp(&transfer.created_at)? - CLOCK_MARGIN;

@@ -5,10 +5,10 @@ use axum::{
 };
 use serde::Deserialize;
 
+use super::monzo::Status;
 use super::{AppState, render, transfer_id};
 use crate::{
     Error, Result,
-    monzo::Monzo,
     transactions::Transaction,
     transfers::{self as engine, Plan, Transfer},
 };
@@ -18,12 +18,27 @@ use crate::{
 struct RunPage {
     csrf: String,
     plan: Plan,
+    monzo: Status,
+    connected_now: bool,
+    back: String,
 }
 
-pub(super) async fn plan(State(state): State<AppState>) -> Result<Html<String>> {
+#[derive(Default, Deserialize)]
+pub(super) struct ConnectedQuery {
+    #[serde(default)]
+    connected: bool,
+}
+
+pub(super) async fn plan(
+    State(state): State<AppState>,
+    Query(query): Query<ConnectedQuery>,
+) -> Result<Html<String>> {
     render(RunPage {
         csrf: state.0.csrf.clone(),
         plan: state.work(|s| s.plan()).await?,
+        monzo: state.monzo_status(),
+        connected_now: query.connected,
+        back: "/run".into(),
     })
 }
 
@@ -32,7 +47,6 @@ pub(super) async fn plan(State(state): State<AppState>) -> Result<Html<String>> 
 pub(super) struct RunForm {
     csrf: String,
     plan: String,
-    token: String,
 }
 
 /// Check, record and send this run's transfers within the request.
@@ -42,7 +56,7 @@ pub(super) async fn run(
 ) -> Result<Redirect> {
     state.check_csrf(&form.csrf)?;
     let _permit = state.execution_permit()?;
-    let bank = Monzo::new(form.token)?;
+    let bank = state.bank()?;
     let before = state.work(|s| s.pending_transfers()).await?.len();
     let result = engine::run(state.0.store.clone(), &bank, form.plan, &state.0.stopping).await;
     match result {
@@ -88,13 +102,18 @@ struct Detail {
     csrf: String,
     transfer: Transfer,
     transactions: Vec<Transaction>,
+    monzo: Status,
+    connected_now: bool,
+    back: String,
 }
 
 pub(super) async fn detail(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<ConnectedQuery>,
 ) -> Result<Html<String>> {
     let id = transfer_id(&id)?;
+    let back = format!("/transfers/{id}");
     let (transfer, transactions) = state
         .work(move |s| Ok((s.transfer(&id)?, s.transfer_transactions(&id)?)))
         .await?;
@@ -102,14 +121,16 @@ pub(super) async fn detail(
         csrf: state.0.csrf.clone(),
         transfer,
         transactions,
+        monzo: state.monzo_status(),
+        connected_now: query.connected,
+        back,
     })
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct TokenForm {
+pub(super) struct TransferForm {
     csrf: String,
-    token: String,
     #[serde(default)]
     transaction: String,
 }
@@ -117,12 +138,12 @@ pub(super) struct TokenForm {
 pub(super) async fn retry(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Form(form): Form<TokenForm>,
+    Form(form): Form<TransferForm>,
 ) -> Result<Redirect> {
     state.check_csrf(&form.csrf)?;
     let id = transfer_id(&id)?;
     let _permit = state.execution_permit()?;
-    let bank = Monzo::new(form.token)?;
+    let bank = state.bank()?;
     // The outcome, including any error, is saved on the transfer and shown there.
     let _ = engine::send(state.0.store.clone(), &bank, &id, &state.0.stopping).await;
     Ok(Redirect::to(&format!("/transfers/{id}")))
@@ -131,7 +152,7 @@ pub(super) async fn retry(
 pub(super) async fn choose(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Form(form): Form<TokenForm>,
+    Form(form): Form<TransferForm>,
 ) -> Result<Redirect> {
     state.check_csrf(&form.csrf)?;
     let id = transfer_id(&id)?;
@@ -139,7 +160,7 @@ pub(super) async fn choose(
         return Err(Error::Invalid("Choose the Monzo transaction.".into()));
     }
     let _permit = state.execution_permit()?;
-    let bank = Monzo::new(form.token)?;
+    let bank = state.bank()?;
     engine::choose(state.0.store.clone(), &bank, &id, &form.transaction).await?;
     Ok(Redirect::to(&format!("/transfers/{id}")))
 }
@@ -147,12 +168,12 @@ pub(super) async fn choose(
 pub(super) async fn cancel(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Form(form): Form<TokenForm>,
+    Form(form): Form<TransferForm>,
 ) -> Result<Redirect> {
     state.check_csrf(&form.csrf)?;
     let id = transfer_id(&id)?;
     let _permit = state.execution_permit()?;
-    let bank = Monzo::new(form.token)?;
+    let bank = state.bank()?;
     engine::cancel(state.0.store.clone(), &bank, &id).await?;
     Ok(Redirect::to("/run"))
 }

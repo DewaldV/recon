@@ -23,6 +23,7 @@ struct Fake {
     annotations: Vec<(String, String)>,
     /// Whether an accepted deposit appears in the transaction list.
     hidden: bool,
+    uncertain_deposit: bool,
     fail_annotate: usize,
     reject_preflight: bool,
     next: usize,
@@ -70,6 +71,9 @@ impl Bank for FakeBank {
         });
         if fresh {
             self.add(&t.account_id, &t.pot_id, t.amount_pence, "");
+        }
+        if self.with(|f| f.uncertain_deposit) {
+            return Err(BankFailure::Uncertain);
         }
         Ok(())
     }
@@ -172,13 +176,28 @@ fn create(store: &Shared) -> Vec<Transfer> {
     ids.iter().map(|id| s.transfer(id).unwrap()).collect()
 }
 
+async fn run_and_confirm(store: &Shared, bank: &FakeBank) -> Vec<String> {
+    let result = transfers::run(store.clone(), bank, token(store), &AtomicBool::new(false)).await;
+    assert!(result.unwrap_err().to_string().contains("Confirm which"));
+    let pending = store.lock().unwrap().pending_transfers().unwrap();
+    for t in &pending {
+        assert!(t.submitted);
+        assert_eq!(t.candidates.len(), 1);
+        transfers::choose(store.clone(), bank, &t.id, &t.candidates[0].id)
+            .await
+            .unwrap();
+    }
+    // The history is sorted differently to execution order (Personal then Joint).
+    let mut ids: Vec<_> = pending.into_iter().map(|t| (t.allocation, t.id)).collect();
+    ids.sort_by(|a, b| b.0.cmp(&a.0));
+    ids.into_iter().map(|(_, id)| id).collect()
+}
+
 #[tokio::test]
 async fn a_run_sends_one_marked_deposit_per_account_with_credits_netted() {
     let (_dir, store) = setup();
     let bank = FakeBank::default();
-    let ids = transfers::run(store.clone(), &bank, token(&store), &AtomicBool::new(false))
-        .await
-        .unwrap();
+    let ids = run_and_confirm(&store, &bank).await;
     assert_eq!(ids.len(), 2);
     let s = store.lock().unwrap();
     let personal = s.transfer(&ids[0]).unwrap();
@@ -207,16 +226,46 @@ async fn a_run_sends_one_marked_deposit_per_account_with_credits_netted() {
 
 #[tokio::test]
 async fn a_lost_annotation_is_recovered_without_a_second_deposit() {
-    let (_dir, store) = setup();
+    let (dir, store) = setup();
     let bank = FakeBank::default();
-    bank.with(|f| f.fail_annotate = 1);
     let result = transfers::run(store.clone(), &bank, token(&store), &AtomicBool::new(false)).await;
     assert!(result.is_err());
+    let all = store.lock().unwrap().pending_transfers().unwrap();
+    let personal = all.iter().find(|t| t.allocation == "personal").unwrap();
+    let joint = all.iter().find(|t| t.allocation == "joint").unwrap();
+    bank.with(|f| f.fail_annotate = 1);
+    assert!(
+        transfers::choose(
+            store.clone(),
+            &bank,
+            &personal.id,
+            &personal.candidates[0].id
+        )
+        .await
+        .is_err()
+    );
+    transfers::choose(store.clone(), &bank, &joint.id, &joint.candidates[0].id)
+        .await
+        .unwrap();
     let pending = store.lock().unwrap().pending_transfers().unwrap();
     assert_eq!(pending.len(), 1);
     assert!(!pending[0].message.is_empty());
     assert_eq!(status(&store, 1), Status::Pending);
-    // The single unmarked pot debit is adopted and labelled; nothing is sent again.
+    assert_eq!(status(&store, 4), Status::Funded);
+    // The explicit choice survives restart and missing bank history.
+    drop(store);
+    let store = Arc::new(Mutex::new(Store::open(dir.path()).unwrap()));
+    let hidden = bank.with(|f| f.listed.remove("acc_personal").unwrap());
+    assert!(
+        transfers::send(store.clone(), &bank, &personal.id, &AtomicBool::new(false))
+            .await
+            .is_err()
+    );
+    bank.with(|f| {
+        assert_eq!(f.deposits.len(), 2);
+        f.listed.insert("acc_personal".into(), hidden);
+    });
+    // Retry labels the chosen receipt without asking again or submitting a deposit.
     transfers::send(
         store.clone(),
         &bank,
@@ -282,18 +331,97 @@ async fn an_unlisted_deposit_stays_pending_and_retries_reuse_the_same_dedupe_id(
         result
             .unwrap_err()
             .to_string()
-            .contains("hasn't listed it yet")
+            .contains("hasn't listed this transfer yet")
     );
     bank.with(|f| f.hidden = false);
-    // Monzo now lists the original deposit; the retry adopts it.
-    bank.add(&t.account_id, &t.pot_id, t.amount_pence, "");
-    transfers::send(store.clone(), &bank, &t.id, &AtomicBool::new(false))
+    assert!(
+        transfers::cancel(store.clone(), &bank, &t.id)
+            .await
+            .is_err()
+    );
+    // Monzo now lists the original deposit; the user confirms the match.
+    let receipt = bank.add(&t.account_id, &t.pot_id, t.amount_pence, "");
+    assert!(
+        transfers::send(store.clone(), &bank, &t.id, &AtomicBool::new(false))
+            .await
+            .is_err()
+    );
+    transfers::choose(store.clone(), &bank, &t.id, &receipt)
         .await
         .unwrap();
     bank.with(|f| {
         assert_eq!(f.deposits, vec![t.id.clone()]);
         assert_eq!(f.deduped.len(), 1);
     });
+}
+
+#[tokio::test]
+async fn a_submitted_but_unlisted_deposit_cannot_be_cancelled_after_restart() {
+    let (dir, store) = setup();
+    let bank = FakeBank::default();
+    let t = create(&store).remove(0);
+    bank.with(|f| {
+        f.hidden = true;
+        f.uncertain_deposit = true;
+    });
+    assert!(
+        transfers::send(store.clone(), &bank, &t.id, &AtomicBool::new(false))
+            .await
+            .is_err()
+    );
+    drop(store);
+    let store = Arc::new(Mutex::new(Store::open(dir.path()).unwrap()));
+    assert!(
+        transfers::cancel(store.clone(), &bank, &t.id)
+            .await
+            .is_err(),
+        "Missing history does not prove that the submitted deposit failed"
+    );
+    assert_eq!(status(&store, 1), Status::Pending);
+    assert!(
+        transfers::send(store.clone(), &bank, &t.id, &AtomicBool::new(false))
+            .await
+            .is_err()
+    );
+    bank.with(|f| {
+        assert_eq!(f.deposits, vec![t.id.clone(), t.id]);
+        assert_eq!(f.deduped.len(), 1);
+    });
+}
+
+#[tokio::test]
+async fn a_single_unmarked_match_requires_confirmation_before_any_deposit() {
+    let (_dir, store) = setup();
+    let bank = FakeBank::default();
+    let t = create(&store).remove(0);
+    let unrelated = bank.add(&t.account_id, &t.pot_id, t.amount_pence, "");
+    assert!(
+        transfers::send(store.clone(), &bank, &t.id, &AtomicBool::new(false))
+            .await
+            .is_err()
+    );
+    let saved = store.lock().unwrap().transfer(&t.id).unwrap();
+    assert!(saved.pending());
+    assert_eq!(saved.candidates[0].id, unrelated);
+    bank.with(|f| assert!(f.deposits.is_empty() && f.annotations.is_empty()));
+}
+
+#[tokio::test]
+async fn changing_destinations_invalidates_the_confirmed_plan() {
+    let (_dir, store) = setup();
+    let bank = FakeBank::default();
+    let old = token(&store);
+    {
+        let mut s = store.lock().unwrap();
+        let mut settings = s.settings().unwrap();
+        settings.personal_pot = "pot_other".into();
+        s.save_settings(settings).unwrap();
+    }
+    assert!(matches!(
+        transfers::run(store.clone(), &bank, old, &AtomicBool::new(false)).await,
+        Err(Error::Stale)
+    ));
+    bank.with(|f| assert!(f.deposits.is_empty()));
 }
 
 #[tokio::test]
@@ -337,9 +465,7 @@ async fn credits_that_outweigh_purchases_skip_that_account_only() {
     );
     assert!(plan.runnable());
     let bank = FakeBank::default();
-    let ids = transfers::run(store.clone(), &bank, token(&store), &AtomicBool::new(false))
-        .await
-        .unwrap();
+    let ids = run_and_confirm(&store, &bank).await;
     assert_eq!(ids.len(), 1);
     assert_eq!(status(&store, 2), Status::Ready);
     assert_eq!(status(&store, 3), Status::Ready);
@@ -387,9 +513,7 @@ async fn stale_plans_failed_preflight_and_pending_transfers_block_new_runs() {
 async fn funded_transactions_keep_their_account_but_details_stay_editable() {
     let (_dir, store) = setup();
     let bank = FakeBank::default();
-    transfers::run(store.clone(), &bank, token(&store), &AtomicBool::new(false))
-        .await
-        .unwrap();
+    run_and_confirm(&store, &bank).await;
     let mut s = store.lock().unwrap();
     assert!(edit(&mut s, 1, "joint", "Shopping").is_err());
     edit(&mut s, 1, "personal", "Groceries").unwrap();
@@ -415,6 +539,7 @@ fn lookup_ignores_other_pots_amounts_declines_and_known_transactions() {
         candidates: Vec::new(),
         created_at: "2026-10-01T10:00:00Z".into(),
         count: 1,
+        submitted: false,
     };
     let tx = |id: &str, created: &str, amount: i64, pot: &str, marker: &str, declined: bool| {
         BankTransaction {

@@ -100,7 +100,5 @@ document.addEventListener("click", event => {
   }
 });
 document.addEventListener("click", event => { if (event.target.closest("[data-back]")) history.back(); });
-document.addEventListener("formdata", event => {
-  // The FormData already contains the submission; don't retain credentials in form history.
-  event.target.querySelectorAll('input[name="token"]').forEach(input => { input.value = ""; });
-});
+// Monzo login landing page: post the code straight back to Recon.
+document.querySelector("form[data-autosubmit]")?.requestSubmit();

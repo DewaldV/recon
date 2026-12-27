@@ -14,7 +14,7 @@
     <label>Credit-card pot ID <input name="joint_pot" value="{{ settings.joint_pot }}" placeholder="pot_…" maxlength="99" spellcheck="false"></label>
   </fieldset>
   <p class="muted">Leave both fields empty for an allocation you do not use. Each configured allocation needs both IDs. Monzo verifies the destinations before execution.</p>
-  <p>Each run asks for a temporary Monzo access token. Tokens are never saved. Changes apply to future runs; existing transfers keep their recorded destinations.</p>
+  <p>Each run connects to Monzo first; the connection is never saved. Changes apply to future runs; existing transfers keep their recorded destinations.</p>
   <button>Save settings</button>
 </form>
 <a href="/run">Go to Run</a>

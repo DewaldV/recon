@@ -24,6 +24,7 @@ use crate::{Error, Result, importer::MAX_UPLOAD, storage::Store, transactions::I
 mod auth;
 mod budgets;
 mod merchants;
+mod monzo;
 mod review;
 mod settings;
 mod share;
@@ -44,6 +45,11 @@ struct Inner {
     stopping: AtomicBool,
     csrf: String,
     execution: Arc<Semaphore>,
+    csp: HeaderValue,
+    /// The Monzo connection for running transfers. Memory only; gone on restart.
+    monzo: Mutex<Option<monzo::Connection>>,
+    /// A Monzo login in progress: state nonce, page to return to, start time.
+    oauth: Mutex<Option<(String, String, Instant)>>,
     /// Recent import results, shown once on the review page. Not persisted.
     imports: Mutex<VecDeque<(String, ImportResult)>>,
 }
@@ -54,7 +60,18 @@ impl AppState {
     }
 
     pub fn with_config(store: Store, config: WebConfig) -> Result<Self> {
+        // Connecting to Monzo posts a form that redirects to Monzo's login page, and
+        // form-action applies to redirect targets too, so allow that one origin.
+        let monzo_login = reqwest::Url::parse(&config.monzo_auth)
+            .map_err(|_| Error::Invalid("Invalid Monzo login URL.".into()))?
+            .origin()
+            .ascii_serialization();
+        let csp = HeaderValue::from_str(&format!(
+            "default-src 'none'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self' {monzo_login}; base-uri 'none'; frame-ancestors 'none'"
+        ))
+        .map_err(|_| Error::Invalid("Invalid Monzo login URL.".into()))?;
         Ok(Self(Arc::new(Inner {
+            csp,
             store: Arc::new(Mutex::new(store)),
             worker: Arc::new(Semaphore::new(1)),
             bootstrap: crate::config::random_secret()?,
@@ -65,6 +82,8 @@ impl AppState {
             stopping: AtomicBool::new(false),
             csrf: crate::config::random_secret()?,
             execution: Arc::new(Semaphore::new(1)),
+            monzo: Mutex::new(None),
+            oauth: Mutex::new(None),
             imports: Mutex::new(VecDeque::new()),
         })))
     }
@@ -202,6 +221,10 @@ pub fn router(state: AppState) -> Router {
             "/budgets/{allocation}/edit",
             get(budgets::edit).post(budgets::save),
         )
+        .route("/monzo/connect", post(monzo::connect))
+        .route(crate::oauth::CALLBACK, get(monzo::callback))
+        .route("/monzo/complete", post(monzo::complete))
+        .route("/monzo/disconnect", post(monzo::disconnect))
         .route("/run", get(transfers::plan).post(transfers::run))
         .route("/transfers", get(transfers::list))
         .route("/transfers/{id}", get(transfers::detail))
@@ -235,6 +258,7 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
             | "/assets/icon-192.png"
             | "/assets/icon-512.png"
             | "/share"
+            | crate::oauth::CALLBACK
     );
     let authorized = auth::cookie_token(headers).is_some_and(|token| {
         state
@@ -285,13 +309,10 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
         ("referrer-policy", "same-origin"),
         ("x-content-type-options", "nosniff"),
         ("x-frame-options", "DENY"),
-        (
-            "content-security-policy",
-            "default-src 'none'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-        ),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
+    headers.insert("content-security-policy", state.0.csp.clone());
     response
 }
 

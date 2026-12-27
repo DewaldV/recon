@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connecting to Monzo · Recon</title><link rel="stylesheet" href="/assets/app.css"><script src="/assets/app.js" defer></script></head>
+<body><main><h1>Connecting to Monzo</h1>
+{% if error.is_empty() %}
+<form method="post" action="/monzo/complete" data-autosubmit>
+  <input type="hidden" name="code" value="{{ code }}"><input type="hidden" name="state" value="{{ state }}">
+  <p>Finishing the connection…</p>
+  <button>Finish connecting</button>
+</form>
+<p class="muted">Open this link in the browser where you're signed in to Recon.</p>
+{% else %}
+<p class="notice" id="error-message" role="alert">{{ error }}</p>
+<a href="/run">Back to Run</a>
+{% endif %}
+</main></body></html>

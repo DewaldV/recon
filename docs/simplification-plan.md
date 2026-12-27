@@ -55,7 +55,8 @@ note mappings, plus a matching heuristic for equal-amount deposits, plus an
    on each purchase it covers (`transactions.transfer_id`).
 2. The deposit uses the uuid as Monzo's `dedupe_id`, so resending is safe.
 3. After the deposit, Recon lists the source account's transactions from the
-   transfer's creation time onwards and finds the pot debit. It writes
+   transfer's creation time onwards and asks the user to confirm an unlabelled
+   pot debit. It writes
    `metadata[recon_transfer]=<uuid>` and a summary note on that transaction.
 4. A transfer is **confirmed** when a Monzo transaction carrying its uuid exists.
    Purchases on a confirmed transfer are **funded**.
@@ -65,17 +66,20 @@ Recovery is the same code path as normal execution, run again:
 | Monzo shows | Action |
 | --- | --- |
 | A transaction with `recon_transfer=<uuid>` | Confirmed. Save the transaction ID. |
-| Exactly one unmarked pot debit of that amount after creation | Annotate it, then confirmed. |
+| One or more unmarked pot debits of that amount after creation | Ask the user to confirm the correct one, then annotate it. |
 | Nothing | Resend the deposit with the same `dedupe_id`, then look again. |
-| Several unmarked candidates | Show them and let the user pick one. This should be rare with one transfer per allocation. |
+| A saved user choice | Retry its annotation; if it isn't listed, keep the choice and wait. |
 
-A pending transfer that Monzo has no record of can be **cancelled**. Its purchases
-go back to ready.
+A pending transfer can be **cancelled** only before submission or a user-confirmed
+match, and after checking Monzo for matches. Its purchases go back to ready.
+Submission intent is saved before the API call, so a timeout or delayed listing
+cannot lead to cancellation and a new deposit ID.
 
 **Stale-database protection without a guard file.** Before creating a new
 transfer, list recent transactions on each configured account. Block if any has a
-`recon_transfer` uuid that is not in the local database. A restored database
-cannot pay twice for transfers it has forgotten.
+`recon_transfer` uuid that is not in the local database. This detects forgotten,
+labelled transfers within the history window. Unlabelled or older transfers
+still require checking the restored ledger against Monzo.
 
 **Removed:** `recon_runs`, `run_operations`, `operation_events`, `note_mappings`,
 `execution.guard`, `src/monzo/matching.rs`, and most of `src/execution.rs`
@@ -201,6 +205,9 @@ audit record.
 
 - All of the above shipped together as migration 0012, rather than in the separate
   steps below, because each step depended on the new `transactions` table.
+- Migration 0013 adds persisted submission intent. D036 refines the original
+  automatic matching and cancellation proposal with explicit correlation and
+  preservation of submitted transfer IDs.
 - A run sends every account's transfer even if an earlier one fails, then reports
   the first problem. Each transfer page shows its own message and recovery options.
 - The permanent cutover is replaced by a **mark as done** option on import, for

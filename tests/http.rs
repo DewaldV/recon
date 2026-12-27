@@ -646,7 +646,7 @@ async fn bulk_changes_apply_to_selected_transactions() {
 }
 
 #[tokio::test]
-async fn run_page_explains_what_is_missing_and_rejects_stale_plans_before_contacting_monzo() {
+async fn run_page_explains_what_is_missing_and_needs_a_monzo_connection() {
     let (_directory, app, cookie, csrf) = app().await;
     upload(&app, &cookie, &csrf, FIRST).await;
     let html = get(&app, &cookie, "/run").await;
@@ -678,18 +678,13 @@ async fn run_page_explains_what_is_missing_and_rejects_stale_plans_before_contac
         post(&app, &cookie, "/settings", settings).await.status(),
         StatusCode::CONFLICT
     );
+    // Ready to run, but Monzo must be connected first (no client file is configured here).
     let html = get(&app, &cookie, "/run").await;
-    assert!(html.contains("Send transfers") && html.contains("acc_1 → pot_1"));
-    let response = post(
-        &app,
-        &cookie,
-        "/run",
-        format!("csrf={csrf}&plan=stale&token=synthetic"),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let response = post(&app, &cookie, "/run", format!("csrf={csrf}&plan=x&token=")).await;
+    assert!(html.contains("acc_1 → pot_1") && html.contains("No Monzo client file is configured"));
+    assert!(!html.contains("Send transfers") && !html.contains("name=\"token\""));
+    let response = post(&app, &cookie, "/run", format!("csrf={csrf}&plan=stale")).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(text(response).await.contains("Connect to Monzo first"));
     assert!(
         get(&app, &cookie, "/transfers")
             .await

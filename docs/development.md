@@ -20,14 +20,17 @@ The script uses a temporary database and cleans up its processes.
 Tests use synthetic data, a fake bank and a mocked Monzo server. Rust tests cover
 CSV parsing, import identity and re-imports, credits, defaults and rules, edits and
 statuses, ready totals, budgets, transfers (one per account, labelling, recovery,
-ambiguous matches, cancelling, unknown-transfer detection), the Monzo client's
+explicit match confirmation, delayed visibility, timeout/restart recovery,
+cancelling before submission, unknown-transfer detection), the Monzo client's
 requests, the upgrade from the versioned schema, hosted authentication and HTTP
 protections. Firefox covers password login/logout, SIGTERM/restart, Android
 sharing (service-worker share POSTs, retention through login and session expiry,
 validation, discard, limits and expiry), import and re-import, HTMX quick edits,
 catalogue defaults, bulk edits, handling, account rules, settings, run preview,
 budgets (start days, period navigation, persistence and mobile layout), and the
-pending-transfer recovery page. Browser checks never send a token.
+pending-transfer recovery page, the Monzo connect step and its callback page.
+Browser checks use a synthetic Monzo client and never contact Monzo. OAuth tests
+run against a local mock of Monzo.
 
 `recon-coverage` uses devenv's `cargo-llvm-cov` and matching LLVM tools. Open
 `target/llvm-cov/html/index.html` for per-file line, function, and region coverage.
@@ -57,8 +60,14 @@ local mode; hosted mode uses a persistent password and the configured external o
   Login return paths accept only a 32-character lowercase hex share ID. See
   [Android sharing](hosting.md#android-csv-sharing) for installation and retention.
   Regenerate the app icons with `python3 tools/generate_icons.py`.
-- Errors omit SQL, raw financial rows, and remote response bodies. Monzo tokens
-  remain in backend memory; the private startup URL is printed only at launch.
+- Errors omit SQL, raw financial rows, and remote response bodies. The Monzo
+  access token stays in backend memory and the refresh token is discarded; the
+  private startup URL is printed only at launch.
+- Monzo's OAuth redirect is cross-site, so it carries no session cookie. The public
+  `/monzo/callback` page holds only the code and state and posts them back from
+  Recon's origin; completing needs a signed-in session, the Origin check and the
+  single-use state (valid for 15 minutes). The Monzo client file must not be
+  readable by other users.
 
 Data defaults to `$XDG_DATA_HOME/recon`, falling back to `~/.local/share/recon`.
 `--data-dir` must be absolute and outside the repository, `~/Projects`, legacy
@@ -70,7 +79,13 @@ are rejected; add others through colon-separated `RECON_SYNC_ROOTS` paths.
 
 Edits check the transaction's version, so a change made in another tab is
 rejected rather than overwritten. A run checks that the set of ready transactions
-hasn't changed since its preview.
+and the destination settings haven't changed since its preview.
+
+Before calling the deposit API, Recon persists a `submitted` flag. A submitted
+transfer cannot be cancelled based on absent transaction history: the deposit
+may still be in flight or not yet visible. Migration 0013 treats existing pending
+transfers as submitted. User-selected Monzo transaction IDs are also saved before
+annotation, so retries retain their correlation across restarts.
 
 ## Backups
 
@@ -101,9 +116,10 @@ Startup checks integrity, foreign keys, and schema compatibility.
 Monzo is the record of what was paid. Before a run, Recon lists recent Monzo
 transactions on each source account and stops if one is labelled with a Recon
 transfer this database doesn't know about, which is what a restore from before a
-run looks like. It can't detect a deposit that was never labelled (for example,
-if the restore lost a transfer that failed before labelling). After restoring,
-check **Transfers** against the Monzo app before running.
+run looks like. The scan is limited to recent history (at most 85 days). It can't
+detect older transfers or a deposit that was never labelled (for example, if the
+restore lost a transfer that failed before labelling). After restoring, check
+**Transfers** against the Monzo app before running.
 
 Earlier versions kept an `execution.guard` file next to the database. It is no
 longer used and can be deleted after upgrading.

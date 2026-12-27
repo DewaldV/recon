@@ -106,7 +106,12 @@ no rollover.
    (`pot_…`) for Personal and Joint. Leave both empty for an account you don't use.
 2. Open **Run**. It shows each account's total, its destination, and anything
    that stops it from running.
-3. Enter a temporary Monzo access token and click **Send transfers**.
+3. Click **Connect to Monzo**. Monzo emails you a login link: open it in the same
+   browser. Recon then asks you to approve it in the Monzo app; Monzo refuses
+   access until you do.
+4. Click **Send transfers**.
+5. Open each pending transfer and confirm its matching Monzo transaction. An
+   unlabelled match needs confirmation even when only one candidate is listed.
 
 Recon then:
 
@@ -126,21 +131,47 @@ A transfer is **confirmed** once Monzo has a transaction labelled with its ID.
 ### If something goes wrong
 
 A transfer that isn't confirmed stays **pending**, with a message. Open it from
-**Transfers** and click **Retry** with a fresh token. Retrying repeats the same
-steps safely:
+**Transfers** and click **Retry** (connecting to Monzo first if needed).
+Retrying repeats the same steps safely:
 
 | Monzo shows | Recon |
 | --- | --- |
 | A transaction labelled with this transfer | Confirms it. |
-| One unlabelled pot transfer of this amount since the transfer was created | Labels it and confirms. |
-| Several such transfers | Asks you to choose one. |
+| One or more unlabelled pot transfers of this amount since creation | Asks you to confirm the correct transaction. |
+| A transaction you already chose, but labelling failed | Retries the label on that saved transaction. |
 | Nothing | Sends the deposit again with the same deduplication ID, then looks again. |
 
-**Cancel** removes a pending transfer, but only after Monzo shows no matching pot
-transfer. Its transactions become ready again. A new run can't start while a
-transfer is pending.
+Recon saves your choice before labelling. If that transaction disappears from the
+list, Recon keeps the choice and waits rather than sending another deposit.
 
-Tokens stay in backend memory for one request and are never saved.
+**Cancel** is available only before a deposit has been attempted and before a
+Monzo transaction has been chosen. Recon also checks that Monzo shows no matching
+pot transfer. Its transactions become ready again. Once submission has been
+attempted, its ID stays available for retries, including after a timeout or
+restart. A new run can't start while a transfer is pending.
+
+### Monzo connection
+
+Recon uses a Monzo OAuth client. Put its ID and secret in
+`~/.config/recon/monzo.json` (or pass `--monzo-client-file`), readable only by
+you:
+
+```json
+{"client_id": "oauth2client_…", "client_secret": "…"}
+```
+
+```sh
+chmod 600 ~/.config/recon/monzo.json
+```
+
+Register `<Recon's address>/monzo/callback` as the client's redirect URL in the
+Monzo developer portal, for example `http://127.0.0.1:7310/monzo/callback` when
+running locally. Recon refuses a client file that other users can read.
+
+The access token is kept in memory only. It's never written to disk, the refresh
+token is discarded, and the connection ends when it expires, when Recon restarts,
+or when you click **Disconnect**. You only need to connect when you're about to
+run or retry.
 
 ## Upgrading from the earlier versioned schema
 

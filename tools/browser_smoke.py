@@ -13,7 +13,9 @@ import signal
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,6 +37,26 @@ def call(method, path, data=None):
     return result
 
 
+class FakeMonzoLogin(BaseHTTPRequestHandler):
+    """Stands in for auth.monzo.com so Connect can be clicked without contacting Monzo."""
+
+    def do_GET(self):
+        body = b"<!doctype html><title>Fake Monzo login</title><h1>Fake Monzo login</h1>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+FAKE_MONZO = ThreadingHTTPServer(("127.0.0.1", 0), FakeMonzoLogin)
+FAKE_MONZO_URL = "http://127.0.0.1:%d/" % FAKE_MONZO.server_address[1]
+threading.Thread(target=FAKE_MONZO.serve_forever, daemon=True).start()
+
+
 def start_app(directory):
     password_hash = Path(directory) / "password-hash"
     if not password_hash.exists():
@@ -44,9 +66,15 @@ def start_app(directory):
         )
         password_hash.write_text(result.stdout)
         password_hash.chmod(0o600)
+    # A synthetic Monzo client, so the real ~/.config/recon/monzo.json is never read.
+    monzo_client = Path(directory) / "monzo.json"
+    if not monzo_client.exists():
+        monzo_client.write_text(json.dumps({"client_id": "oauth2client_smoke", "client_secret": "synthetic"}))
+        monzo_client.chmod(0o600)
     process = subprocess.Popen(
         [str(ROOT / "target/debug/recon"), "--data-dir", directory, "--listen", "127.0.0.1:" + PORT,
-         "--password-hash-file", str(password_hash)],
+         "--password-hash-file", str(password_hash), "--monzo-client-file", str(monzo_client),
+         "--monzo-auth-url", FAKE_MONZO_URL],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     for line in process.stdout:
@@ -286,13 +314,22 @@ def run():
             wait("return document.body.textContent.includes('Rule saved.') && document.querySelector('[data-edit-row] [data-view]').textContent === 'SYNTHETIC SHOP' && document.querySelectorAll('[data-edit-row] span[data-view]')[1].textContent === '0000'")
             # Run preview: one transfer per account, destinations required first.
             navigate(BASE + "/run")
-            assert execute("return document.body.textContent.includes('Save the account and pot IDs in Settings.') && !document.querySelector('input[name=token]')")
+            assert execute("return document.body.textContent.includes('Save the account and pot IDs in Settings.') && !document.querySelector('form[action=\"/monzo/connect\"]')")
             navigate(BASE + "/settings")
             execute("document.querySelector('input[name=personal_account]').value = 'acc_smoke_personal'; document.querySelector('input[name=personal_pot]').value = 'pot_smoke_personal'; document.querySelector('input[name=joint_account]').value = 'acc_smoke_joint'; document.querySelector('input[name=joint_pot]').value = 'pot_smoke_joint'; return true")
             click("form button")
             wait("return document.body.textContent.includes('Settings saved.')")
             navigate(BASE + "/run")
-            assert execute("return !!document.querySelector('input[name=token]') && document.body.textContent.includes('Send transfers') && document.body.textContent.includes('acc_smoke_joint → pot_smoke_joint')")
+            # Running needs a Monzo connection first; never follow it to Monzo in browser checks.
+            assert execute("return !!document.querySelector('form[action=\"/monzo/connect\"] input[name=back][value=\"/run\"]') && !document.body.textContent.includes('Send transfers') && document.body.textContent.includes('acc_smoke_joint → pot_smoke_joint')")
+            # Connect really leaves for the (stand-in) Monzo login: the CSP must allow the redirect.
+            click("form[action='/monzo/connect'] button")
+            wait("return location.href.startsWith(" + json.dumps(FAKE_MONZO_URL + "?client_id=oauth2client_smoke&redirect_uri=") + ") && document.title === 'Fake Monzo login'")
+            assert execute("return new URLSearchParams(location.search).get('redirect_uri')") == BASE + "/monzo/callback"
+            assert execute("return /^[0-9a-f]{64}$/.test(new URLSearchParams(location.search).get('state'))")
+            # Monzo's callback page posts the code straight back; an unknown login is refused.
+            navigate(BASE + "/monzo/callback?code=synthetic&state=" + "0" * 64)
+            wait("return location.pathname === '/monzo/complete' && document.body.textContent.includes('expired or was already used')")
             # Recurring budgets: real forms, separate start days, spending drilldown,
             # period navigation and a narrow Android-sized viewport.
             navigate(BASE + "/budgets/personal/edit")
@@ -328,11 +365,11 @@ def run():
             app, url = start_app(data)
             sign_in(url)
             navigate(BASE + "/run")
-            assert execute("return document.body.textContent.includes(\"hasn't finished\") && !document.querySelector('input[name=token]')")
+            assert execute("return document.body.textContent.includes(\"hasn't finished\") && !document.body.textContent.includes('Send transfers')")
             navigate(BASE + "/transfers")
             assert execute("return document.body.textContent.includes('Pending') && document.body.textContent.includes('Synthetic message')")
             navigate(BASE + "/transfers/11111111-2222-4333-8444-555555555555")
-            assert execute("return document.querySelectorAll('input[name=transaction]').length === 2 && document.querySelectorAll('input[name=token]').length === 3")
+            assert execute("return !!document.querySelector('form[action=\"/monzo/connect\"] input[name=back][value=\"/transfers/11111111-2222-4333-8444-555555555555\"]') && !document.querySelector('form[action$=\"/retry\"]') && document.body.textContent.includes('Synthetic message')")
             assert execute("return [...document.querySelectorAll('form input[name=csrf]')].every(input => input.value.length > 0)")
             navigate(BASE + "/transactions/2")
             assert execute("return document.body.textContent.includes('on a transfer') && !document.querySelector('select[name=account]')")
@@ -343,7 +380,7 @@ def run():
             wait("return !!document.querySelector('input[name=password]')")
             navigate(BASE + "/review")
             assert execute("return location.pathname === '/login'")
-            print("Browser smoke passed: password login/logout, SIGTERM/restart, Android sharing, import and re-import, HTMX quick edits, catalogue defaults, merchant aliases, bulk edits, handling, account rules and inline rule edits, settings, run preview, budgets, and pending-transfer recovery UI.")
+            print("Browser smoke passed: password login/logout, SIGTERM/restart, Android sharing, import and re-import, HTMX quick edits, catalogue defaults, merchant aliases, bulk edits, handling, account rules and inline rule edits, settings, run preview, Monzo connect step and callback, budgets, and pending-transfer recovery UI.")
         finally:
             if session:
                 try:

@@ -1,0 +1,14 @@
+<section class="panel" aria-label="Monzo connection">
+  {% if monzo.connected %}
+  <p><span class="badge success">Connected to Monzo</span> for about {{ monzo.minutes_left }} more minutes.</p>
+  {% if connected_now %}<p class="notice" role="status">Approve Recon in your Monzo app now (you'll get a notification). Monzo blocks access until you do.</p>{% endif %}
+  <form method="post" action="/monzo/disconnect"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button class="secondary">Disconnect</button></form>
+  {% else %}
+  <h2>Connect to Monzo</h2>
+  <p>Recon needs your permission to move money. Connecting opens Monzo's login, which emails you a link. Open it in this browser, then approve Recon in the Monzo app.</p>
+  {% if monzo.problem.is_empty() %}
+  <form method="post" action="/monzo/connect"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button>Connect to Monzo</button></form>
+  {% else %}<p class="warning">{{ monzo.problem }}</p>{% endif %}
+  <p class="muted">The connection is kept in memory only, never saved, and ends when it expires or Recon restarts.</p>
+  {% endif %}
+</section>

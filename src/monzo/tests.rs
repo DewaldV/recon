@@ -103,6 +103,7 @@ fn transfer() -> Transfer {
         candidates: Vec::new(),
         created_at: "2026-12-01T10:00:00Z".into(),
         count: 3,
+        submitted: false,
     }
 }
 
@@ -178,7 +179,7 @@ async fn annotate_writes_the_note_and_marker() {
 #[tokio::test]
 async fn http_failures_map_to_retryable_messages() {
     for (status, expected) in [
-        (401, "expired"),
+        (401, "refused access"),
         (429, "rate limit"),
         (500, "unclear"),
         (400, "rejected"),

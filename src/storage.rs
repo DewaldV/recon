@@ -9,7 +9,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{Error, Result, config};
 
-const MIGRATIONS: [&str; 12] = [
+const MIGRATIONS: [&str; 13] = [
     include_str!("../migrations/0001_initial.sql"),
     include_str!("../migrations/0002_original_currency.sql"),
     include_str!("../migrations/0003_merchant_review.sql"),
@@ -22,6 +22,7 @@ const MIGRATIONS: [&str; 12] = [
     include_str!("../migrations/0010_destination_settings.sql"),
     include_str!("../migrations/0011_budgets.sql"),
     include_str!("../migrations/0012_simplify.sql"),
+    include_str!("../migrations/0013_transfer_attempts.sql"),
 ];
 /// Migration 12 also copies data out of the earlier schema in Rust.
 const SIMPLIFY: usize = 11;

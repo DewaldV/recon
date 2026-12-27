@@ -34,8 +34,8 @@ integer pennies; credits are negative. A transfer is one Monzo pot deposit per
 account per run. Its ID is the deposit's deduplication ID and is written to the
 Monzo transaction's metadata, so Monzo is the record of whether it was paid.
 
-Import and review work offline. Running needs a temporary token held in backend
-memory for one request.
+Import and review work offline. Running needs a Monzo OAuth connection, made from
+the Run page and held in backend memory only.
 
 ## Planning and delivery history
 

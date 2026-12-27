@@ -163,7 +163,7 @@ fn upgrade_resolves_effective_values_funded_purchases_and_credits() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 12);
+    assert_eq!(version, 13);
     let old: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE name IN ('purchases','run_operations','source_observations','review_revision')",
@@ -213,4 +213,30 @@ fn a_schema_12_database_from_another_branch_is_refused() {
     let error = Store::open(dir.path()).err().unwrap();
     assert!(error.to_string().contains("another branch"));
     assert!(!dir.path().join("backups").exists());
+}
+
+#[test]
+fn pending_transfers_from_schema_12_keep_their_retry_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Store::open(dir.path()).unwrap());
+    let db = Connection::open(dir.path().join("recon.sqlite3")).unwrap();
+    db.execute_batch(
+        "ALTER TABLE transfers DROP COLUMN submitted;
+         PRAGMA user_version=12;
+         INSERT INTO transfers(id,allocation,account_id,pot_id,amount_pence,note,status)
+         VALUES('old-pending','personal','acc_p','pot_p',100,'Earlier deposit','pending');",
+    )
+    .unwrap();
+    drop(db);
+    let store = Store::open(dir.path()).unwrap();
+    let transfer = store.transfer("old-pending").unwrap();
+    assert!(transfer.pending() && transfer.submitted);
+    assert!(!transfer.cancellable());
+    assert_eq!(transfer.amount_pence, 100);
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("backups"))
+            .unwrap()
+            .count(),
+        1
+    );
 }

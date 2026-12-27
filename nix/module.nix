@@ -37,6 +37,12 @@ in
       example = "/run/agenix/recon-password-hash";
       description = "Runtime file containing an Argon2id hash made by recon --hash-password. Copied using systemd credentials; never put this secret in the Nix store.";
     };
+    monzoClientFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/run/agenix/recon-monzo-client";
+      description = "Runtime JSON file with the Monzo OAuth client_id and client_secret, used to connect before running transfers. Copied using systemd credentials; never put this secret in the Nix store. Register <externalUrl>/monzo/callback as the client's redirect URL.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -45,6 +51,12 @@ in
         assertion =
           lib.hasPrefix "/" cfg.passwordHashFile && !(lib.hasPrefix "/nix/store/" cfg.passwordHashFile);
         message = "services.recon.passwordHashFile must be an absolute runtime path outside the Nix store.";
+      }
+      {
+        assertion =
+          cfg.monzoClientFile == null
+          || (lib.hasPrefix "/" cfg.monzoClientFile && !(lib.hasPrefix "/nix/store/" cfg.monzoClientFile));
+        message = "services.recon.monzoClientFile must be an absolute runtime path outside the Nix store.";
       }
     ];
     users.groups.recon = { };
@@ -65,18 +77,27 @@ in
         StateDirectoryMode = "0700";
         WorkingDirectory = "/var/lib/recon";
         UMask = "0077";
-        LoadCredential = [ "password-hash:${cfg.passwordHashFile}" ];
-        ExecStart = lib.escapeShellArgs [
-          (lib.getExe cfg.package)
-          "--data-dir"
-          "/var/lib/recon"
-          "--listen"
-          "${cfg.listenAddress}:${toString cfg.port}"
-          "--external-url"
-          cfg.externalUrl
-          "--password-hash-file"
-          "%d/password-hash"
-        ];
+        LoadCredential = [
+          "password-hash:${cfg.passwordHashFile}"
+        ]
+        ++ lib.optional (cfg.monzoClientFile != null) "monzo-client:${cfg.monzoClientFile}";
+        ExecStart = lib.escapeShellArgs (
+          [
+            (lib.getExe cfg.package)
+            "--data-dir"
+            "/var/lib/recon"
+            "--listen"
+            "${cfg.listenAddress}:${toString cfg.port}"
+            "--external-url"
+            cfg.externalUrl
+            "--password-hash-file"
+            "%d/password-hash"
+          ]
+          ++ lib.optionals (cfg.monzoClientFile != null) [
+            "--monzo-client-file"
+            "%d/monzo-client"
+          ]
+        );
         Restart = "on-failure";
         RestartSec = 5;
         TimeoutStopSec = 300;

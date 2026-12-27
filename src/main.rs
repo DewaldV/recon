@@ -19,6 +19,13 @@ struct Args {
     /// Runtime file containing an Argon2id password hash; enables password login.
     #[arg(long)]
     password_hash_file: Option<PathBuf>,
+    /// JSON file with the Monzo OAuth client_id and client_secret, read when connecting.
+    /// Defaults to $XDG_CONFIG_HOME/recon/monzo.json (or ~/.config/recon/monzo.json).
+    #[arg(long)]
+    monzo_client_file: Option<PathBuf>,
+    /// Monzo login page. Only for browser tests with a local stand-in.
+    #[arg(long, hide = true, default_value = recon::oauth::AUTH)]
+    monzo_auth_url: String,
     /// Read a password from stdin, print its Argon2id hash, and exit.
     #[arg(long, conflicts_with = "backup")]
     hash_password: bool,
@@ -63,7 +70,12 @@ async fn run() -> recon::Result<()> {
         let external_url = args
             .external_url
             .unwrap_or_else(|| format!("http://{}", args.listen));
-        let config = WebConfig::new(&external_url, args.password_hash_file.as_deref())?;
+        let config = WebConfig::new(&external_url, args.password_hash_file.as_deref())?
+            .monzo_client_file(
+                args.monzo_client_file
+                    .or_else(recon::oauth::default_client_file),
+            )
+            .monzo_endpoints(recon::oauth::API, &args.monzo_auth_url);
         let listener = tokio::net::TcpListener::bind(args.listen)
             .await
             .map_err(|_| {

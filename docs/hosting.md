@@ -46,8 +46,8 @@ globally; incorrect attempts return 401 and throttled attempts return 429.
 
 To rotate the password, replace the runtime hash and restart Recon. All old
 sessions are invalidated. Hosted mode disables startup-token authentication and
-prints only the ordinary login URL. Monzo tokens are still entered separately for
-each run or retry and are never persisted.
+prints only the ordinary login URL. Monzo access is a separate OAuth connection
+made before each run (see below) and is never persisted.
 
 ## Import the module
 
@@ -72,6 +72,7 @@ Then import the module and configure the service:
     enable = true;
     externalUrl = "https://recon.example.org";
     passwordHashFile = config.age.secrets.recon-password-hash.path;
+    monzoClientFile = config.age.secrets.recon-monzo-client.path;
     # Defaults: listenAddress = "127.0.0.1"; port = 7310;
   };
 
@@ -87,7 +88,13 @@ and DNS. The `recon` function argument must be passed through your flake's
 
 The module provides a dedicated `recon` user/group and `/var/lib/recon` state
 directory (0700), systemd sandboxing, and restart-on-failure. systemd reads the
-password hash using `LoadCredential`; the original secret can remain root-owned.
+password hash and the optional Monzo client file using `LoadCredential`; the
+original secrets can remain root-owned.
+
+`monzoClientFile` is JSON with the Monzo OAuth `client_id` and `client_secret`.
+Register `<externalUrl>/monzo/callback` (for example
+`https://recon.example.org/monzo/callback`) as the client's redirect URL. Without
+it, the Run page explains that no Monzo client is configured.
 The service sets `HOME` explicitly and passes the data directory to Recon.
 `services.recon.package` can override the packaged application.
 
@@ -158,8 +165,8 @@ share chooser or the exporter’s MIME labeling.
 SIGINT and SIGTERM stop new requests and stop a run between transfers. An
 in-flight Monzo request is allowed to finish and its result is recorded before
 shutdown. The service waits up to five minutes before systemd forcibly stops it.
-An interrupted transfer stays pending; after restart, sign in and retry it from
-**Transfers** with a fresh Monzo token.
+An interrupted transfer stays pending; after restart, sign in, connect to Monzo
+again and retry it from **Transfers**.
 
 Enabling the NixOS module starts Recon automatically during activation, so the
 destination may already have a database open. For initial migration:

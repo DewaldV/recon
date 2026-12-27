@@ -201,8 +201,34 @@ See the [simplification plan](simplification-plan.md).
 - Migration 0012 converts existing data once after a backup and refuses while an
   old-style run is active.
 
+### D035 — Monzo OAuth before a run (agreed, 2026-12-01)
+
+Refines D028: replace the pasted temporary token with a Monzo OAuth connection
+made from the Run page (or a transfer page) just before running or retrying.
+The client ID and secret are read from `~/.config/recon/monzo.json` by default,
+`--monzo-client-file`, or the NixOS `monzoClientFile` credential, and must not be
+readable by other users. The access token stays in memory until it expires,
+Recon restarts or the user disconnects; the refresh token is discarded, so no
+long-lived Monzo credential exists. The cross-site callback lands on a public
+page that posts the code back from Recon's origin, where the signed-in session,
+Origin check and single-use state protect the exchange.
+
+### D036 — Preserve transfer identity during recovery (2026-12-02)
+
+Refines D034's matching and cancellation behaviour:
+
+- Amount, pot and time matches require explicit confirmation, including a single
+  candidate. A persisted user choice or a Recon marker establishes identity.
+- Save the chosen Monzo transaction before annotating it. Annotation retries use
+  that choice, even after a restart; missing history does not trigger a new deposit.
+- Persist submission intent before calling Monzo. Once attempted, a transfer
+  cannot be cancelled using absence from transaction history as evidence. Retries
+  retain the original deduplication ID. Migration 0013 conservatively treats
+  existing transfers as submitted.
+- Destination changes invalidate the run preview as well as changes to its totals.
+
 ## Remaining open decisions
 
 - Merchant pattern/rule language and historical suggestion thresholds.
 - Any future withdrawal support (credits currently offset the next transfer only).
-- Any Proton acquisition integration or persistent OAuth workflow.
+- Any Proton acquisition integration, or keeping a Monzo refresh token for unattended runs.

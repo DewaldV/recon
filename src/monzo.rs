@@ -42,22 +42,24 @@ fn preflight_failure(allocation: &str, check: &str, detail: impl AsRef<str>) -> 
 
 impl Monzo {
     pub fn new(token: String) -> crate::Result<Self> {
+        Self::with_api(token, crate::oauth::API)
+    }
+
+    pub fn with_api(token: String, api: &str) -> crate::Result<Self> {
         let token = Zeroizing::new(token);
         if token.trim().is_empty() || token.len() > 4096 || token.chars().any(char::is_control) {
-            return Err(crate::Error::Invalid(
-                "Provide a temporary Monzo access token.".into(),
-            ));
+            return Err(crate::Error::Invalid("Connect to Monzo again.".into()));
         }
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
-            .https_only(true)
+            .https_only(api.starts_with("https://"))
             .build()
             .map_err(|_| crate::Error::Worker)?;
         Ok(Self {
             client,
             token,
-            base_url: "https://api.monzo.com".into(),
+            base_url: api.into(),
             poll_delay: Duration::from_secs(1),
         })
     }
@@ -100,7 +102,7 @@ impl Monzo {
         let failure = match status {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Some((
                 BankFailure::Unauthorized,
-                "Check the token and approve API access in the Monzo app.",
+                "Approve Recon in the Monzo app, or connect to Monzo again.",
             )),
             StatusCode::TOO_MANY_REQUESTS => Some((
                 BankFailure::RateLimited,
@@ -183,7 +185,7 @@ impl Bank for Monzo {
                 )
             })?;
             let account = accounts.iter().find(|a| a["id"] == target.account_id)
-                .ok_or_else(|| preflight_failure(allocation,"account lookup","The saved account ID was not returned for this account type. Check the Personal/Joint allocation and the token's account access."))?;
+                .ok_or_else(|| preflight_failure(allocation,"account lookup","The saved account ID was not returned for this account type. Check the Personal/Joint allocation and that you approved access to this account."))?;
             if account["closed"] == true {
                 return Err(preflight_failure(
                     allocation,

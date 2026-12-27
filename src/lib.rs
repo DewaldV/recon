@@ -4,6 +4,7 @@ pub mod importer;
 mod legacy;
 pub mod merchants;
 pub mod monzo;
+pub mod oauth;
 pub mod settings;
 pub mod storage;
 pub mod transactions;

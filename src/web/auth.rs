@@ -19,6 +19,10 @@ use crate::{Error, Result};
 
 /// The browser-facing origin is explicit; forwarded headers never establish trust.
 pub struct WebConfig {
+    /// JSON file with the Monzo OAuth client ID and secret; read when connecting.
+    pub(super) monzo_client: Option<std::path::PathBuf>,
+    pub(super) monzo_api: String,
+    pub(super) monzo_auth: String,
     pub(super) origin: String,
     pub(super) authority: String,
     pub(super) secure: bool,
@@ -80,11 +84,26 @@ impl WebConfig {
         let origin = url.origin().ascii_serialization();
         let authority = origin.split_once("://").expect("HTTP origin").1.to_owned();
         Ok(Self {
+            monzo_client: None,
+            monzo_api: crate::oauth::API.into(),
+            monzo_auth: crate::oauth::AUTH.into(),
             secure: url.scheme() == "https",
             origin,
             authority,
             password_hash,
         })
+    }
+
+    pub fn monzo_client_file(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.monzo_client = path;
+        self
+    }
+
+    /// Point Monzo requests elsewhere. Only for tests with a local mock server.
+    pub fn monzo_endpoints(mut self, api: &str, auth: &str) -> Self {
+        self.monzo_api = api.into();
+        self.monzo_auth = auth.into();
+        self
     }
 }
 
