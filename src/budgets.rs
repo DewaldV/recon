@@ -310,12 +310,16 @@ impl Store {
             }
         }
         for row in self.bank_spending(allocation, result.period.start, result.period.end)? {
+            let name = match row.note() {
+                "" => row.name.clone(),
+                note => format!("{} · {note}", row.name),
+            };
             purchases.push((
                 row.category,
                 Purchase {
                     link: format!("/monzo/{}", row.id),
                     date: row.date,
-                    name: row.name,
+                    name,
                     amount_pence: row.amount_pence,
                     source: "Monzo",
                 },

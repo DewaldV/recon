@@ -217,6 +217,7 @@ pub fn router(state: AppState) -> Router {
         .route("/rules", get(merchants::rules).post(merchants::save_rule))
         .route("/rules/edit", post(merchants::update_rule))
         .route("/settings", get(settings::page).post(settings::save))
+        .route("/settings/card-pots", post(settings::save_card_pots))
         .route("/budgets", get(budgets::overview))
         .route(
             "/budgets/{allocation}/edit",

@@ -110,7 +110,8 @@ impl Store {
             if changed == 0 {
                 return Err(Error::Stale);
             }
-            Ok(())
+            // Pots used by runs never count towards budgets.
+            crate::bank::reclassify(&s.db)
         })
     }
 }

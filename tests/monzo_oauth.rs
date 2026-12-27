@@ -60,6 +60,11 @@ async fn monzo() -> (String, Calls) {
                 r#"{"transactions":[{"id":"tx_1","created":"2026-10-05T12:00:00Z","amount":-1234,"currency":"GBP","description":"SYNTHETIC GROCER","settled":"2026-10-06T12:00:00Z","scheme":"mastercard","category":"shopping","metadata":{},"merchant":{"id":"merch_1","name":"Synthetic Grocer"}}]}"#,
             )
                 .into_response(),
+            "/pots" => (
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"pots":[{"id":"pot_1","name":"Virgin","deleted":false},{"id":"pot_2","name":"Synthetic Amex","deleted":false}]}"#,
+            )
+                .into_response(),
             // Monzo blocks data access until the user approves in the app.
             _ => StatusCode::FORBIDDEN.into_response(),
         }
@@ -460,6 +465,20 @@ async fn syncing_downloads_history_into_budgets_without_changing_the_run() {
     assert_eq!(response.headers()["location"], "/monzo?added=1");
     let html = app.get("/monzo?show=counted&account=personal").await;
     assert!(html.contains("Synthetic Grocer") && html.contains("£12.34"));
+
+    // Settings lists the account's pots, except the one runs use.
+    let html = app.get("/settings").await;
+    assert!(html.contains("Synthetic Amex"));
+    let form = format!("{csrf}&pot=pot_2&card=pot_2");
+    let bad = app
+        .post("/settings/card-pots", "csrf=bad&pot=pot_2".into())
+        .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    let response = app.post("/settings/card-pots", form).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let html = app.get("/settings").await;
+    assert!(html.contains("name=\"card\" value=\"pot_2\" checked"));
+    assert!(!html.contains("name=\"card\" value=\"pot_1\""));
     let html = app.get("/budgets?account=personal&date=2026-10-05").await;
     assert!(html.contains("href=\"/monzo/1\"") && html.contains("last synced"));
     assert_eq!(run(app.get("/run").await), before);

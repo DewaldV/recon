@@ -113,11 +113,16 @@ transactions are only for budgets; runs never include them.
 3. Categories come from your merchant defaults, then from Monzo when its category
    matches one of yours. Categorise the rest under **Needs a category**. **Same for this payee** applies your choice to that payee's other
    payments, now and on later syncs, except ones you edited individually.
-4. Set transfers to savings and repayments of other cards to **Don't count**.
-   Repayments to Virgin Money are left out already, because the purchases are in
-   your budgets from the card CSV.
+4. If you set money aside in pots for cards you don't import, tick those pots under
+   **Settings → Other credit cards**. Money moved into them counts as spending under
+   the category you give the transfer in Monzo. Transfers still tagged Savings wait
+   under **Needs a category**. This applies to history you've already synced.
+5. Set any other repayments and transfers to savings to **Don't count**. These card
+   repayments are left out already: payments to Virgin Money or to the number of a
+   card you import, and payments matching a withdrawal from a card's pot by amount
+   and day.
 
-Money out and card refunds count. Pot transfers, Virgin Money repayments and other
+Money out, card pot deposits and card refunds count. Other pot transfers, card repayments and other
 money in don't, but you can change any of them. Pending payments are included and updated by later syncs.
 
 ## Run

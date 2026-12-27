@@ -19,7 +19,7 @@
 <div class="table-scroll"><table>
   <thead><tr><th>Transaction</th><th class="amount">Amount</th><th>Budget</th></tr></thead>
   <tbody>{% for t in data.rows %}<tr>
-    <td><a href="/monzo/{{ t.id }}"><strong>{{ t.name }}</strong></a><small class="reference">{{ t.date }} · {% if t.account == "joint" %}Joint{% else %}Personal{% endif %}{% if t.pending %} · pending{% endif %}{% if !t.monzo_category.is_empty() %} · Monzo: {{ t.monzo_category }}{% endif %}</small>{% if t.detail != t.name %}<small class="reference">{{ t.detail }}</small>{% endif %}</td>
+    <td><a href="/monzo/{{ t.id }}"><strong>{{ t.name }}</strong></a><small class="reference">{{ t.date }} · {% if t.account == "joint" %}Joint{% else %}Personal{% endif %}{% if t.pending %} · pending{% endif %}{% if !t.monzo_category.is_empty() %} · Monzo: {{ t.monzo_category }}{% endif %}</small>{% if !t.note().is_empty() %}<small class="reference">{{ t.note() }}</small>{% endif %}{% if t.detail != t.name %}<small class="reference">{{ t.detail }}</small>{% endif %}</td>
     <td class="amount{% if t.is_credit() %} credit{% endif %}">£{{ t.amount() }}</td>
     <td><form class="quick" method="post" action="/monzo/{{ t.id }}">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ t.version }}"><input type="hidden" name="show" value="{{ view.key() }}"><input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="page" value="{{ data.page }}">
@@ -32,8 +32,9 @@
 </table></div>
 <nav aria-label="Pages">{% if data.page > 1 %}<a href="{{ self.link(&(data.page - 1)) }}">Previous</a>{% endif %}<span>Page {{ data.page }} of {{ data.pages }}</span>{% if data.page < data.pages %}<a href="{{ self.link(&(data.page + 1)) }}">Next</a>{% endif %}</nav>
 <details class="panel"><summary>What counts towards budgets</summary>
-  <p>Card payments, direct debits and payments to people count, and card refunds reduce spending. Pot transfers, Virgin Money card repayments and other money in don't: the card purchases are already in your budgets.</p>
-  <p>Categories come from your merchant defaults, then from Monzo when its category matches one of yours. Anything else waits under <strong>Needs a category</strong>. Set repayments of other cards and transfers to savings to <strong>Don't count</strong>.</p>
+  <p>Card payments, direct debits and payments to people count, and card refunds reduce spending. Pot transfers, card repayments and other money in don't.</p>
+  <p>Money moved into a pot you've marked as a card pot in <a href="/settings">Settings</a> does count, using its Monzo category. A payment of the same amount as a withdrawal from a card's pot that day is treated as repaying the card, as is a payment to an imported card's number.</p>
+  <p>Categories come from your merchant defaults, then from Monzo when its category matches one of yours. Anything else waits under <strong>Needs a category</strong>. Set any other repayments and transfers to savings to <strong>Don't count</strong>.</p>
   <p><strong>Same for this payee</strong> also applies your choice to that payee's other payments, now and on later syncs, except ones you've edited individually.</p>
 </details>
 <datalist id="categories">{% for name in categories %}<option value="{{ name }}">{% endfor %}</datalist>

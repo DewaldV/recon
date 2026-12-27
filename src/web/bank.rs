@@ -10,7 +10,7 @@ use serde::Deserialize;
 use super::{AppState, monzo::Status, render};
 use crate::{
     Error, Result,
-    bank::{BankEdit, BankPage, Coverage, Entry, View},
+    bank::{BankEdit, BankPage, Coverage, Download, Entry, Pot, View},
     transfers::BankFailure,
 };
 
@@ -92,7 +92,18 @@ pub(super) struct SyncForm {
     csrf: String,
 }
 
-/// Download each account's history, then save it all at once. Reads only.
+fn sync_error(e: BankFailure) -> Error {
+    Error::Invalid(
+        match e {
+            BankFailure::Unauthorized => "Monzo refused access. Approve Recon in the Monzo app, then sync again. If you already have, connect to Monzo again.",
+            BankFailure::RateLimited => "Monzo rate limit reached. Sync again in a few minutes.",
+            _ => "Monzo didn't return the full history. Nothing was saved; sync again shortly.",
+        }
+        .into(),
+    )
+}
+
+/// Download each account's history and pots, then save it all at once. Reads only.
 pub(super) async fn sync(
     State(state): State<AppState>,
     Form(form): Form<SyncForm>,
@@ -112,22 +123,19 @@ pub(super) async fn sync(
         let rows = bank
             .history(&plan.monzo_account, plan.since)
             .await
-            .map_err(|e| {
-                Error::Invalid(
-                    match e {
-                        BankFailure::Unauthorized => "Monzo refused access. Approve Recon in the Monzo app, then sync again. If you already have, connect to Monzo again.",
-                        BankFailure::RateLimited => "Monzo rate limit reached. Sync again in a few minutes.",
-                        _ => "Monzo didn't return the full history. Nothing was saved; sync again shortly.",
-                    }
-                    .into(),
-                )
-            })?;
+            .map_err(sync_error)?;
+        let pots = bank.pots(&plan.monzo_account).await.map_err(sync_error)?;
         let entries = rows
             .iter()
             .map(Entry::parse)
             .filter_map(Result::transpose)
             .collect::<Result<Vec<_>>>()?;
-        downloads.push((plan, entries));
+        let pots = pots.iter().map(Pot::parse).collect::<Result<_>>()?;
+        downloads.push(Download {
+            plan,
+            entries,
+            pots,
+        });
     }
     let added = state.work(move |s| s.save_sync(&downloads, now)).await?;
     Ok(Redirect::to(&format!("/monzo?added={added}")))

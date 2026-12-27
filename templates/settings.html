@@ -17,5 +17,13 @@
   <p>Each run connects to Monzo first; the connection is never saved. Changes apply to future runs; existing transfers keep their recorded destinations.</p>
   <button>Save settings</button>
 </form>
+<form method="post" action="/settings/card-pots" class="panel">
+  <h2>Other credit cards</h2>
+  <p>Tick the pots that set money aside for cards you don't import into Recon. Money moved into them counts as spending, using the category you give the transfer in Monzo. Paying the card from the pot isn't counted again.</p>
+  {% if pots.is_empty() %}<p class="muted">Sync <a href="/monzo">Monzo</a> to list your pots.</p>{% else %}
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% for p in pots %}<p><input type="hidden" name="pot" value="{{ p.pot_id }}"><label><input type="checkbox" name="card" value="{{ p.pot_id }}"{% if p.card %} checked{% endif %}> {% if p.name.is_empty() %}{{ p.pot_id }}{% else %}{{ p.name }}{% endif %} <small class="muted">{% if p.account == "joint" %}Joint{% else %}Personal{% endif %}{% if p.name.is_empty() %} · sync Monzo to see its name{% endif %}</small></label></p>{% endfor %}
+  <button>Save card pots</button>{% endif %}
+</form>
 <a href="/run">Go to Run</a>
 {% endblock %}

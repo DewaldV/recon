@@ -2,7 +2,7 @@
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use recon::{
     Error,
-    bank::{BankEdit, BankRow, Entry, SyncPlan, View},
+    bank::{BankEdit, BankRow, Download, Entry, Pot, SyncPlan, View},
     budgets::Budget,
     settings::Settings,
     storage::Store,
@@ -67,8 +67,16 @@ fn sync(store: &mut Store, account: &str, rows: &[Value]) -> usize {
         monzo_account: "acc_1".into(),
         since: time("2026-10-01T00:00:00Z"),
     };
+    let pots = [("pot_amex", "Joint Amex"), ("pot_run", "Virgin")]
+        .map(|(id, name)| Pot::parse(&json!({"id":id,"name":name})).unwrap())
+        .into();
+    let download = Download {
+        plan,
+        entries,
+        pots,
+    };
     store
-        .save_sync(&[(plan, entries)], time("2026-10-20T09:00:00Z"))
+        .save_sync(&[download], time("2026-10-20T09:00:00Z"))
         .unwrap()
 }
 fn rows(store: &Store) -> Vec<BankRow> {
@@ -301,4 +309,110 @@ fn unexpected_transactions_are_refused() {
     ] {
         assert!(Entry::parse(&bad).is_err());
     }
+}
+
+fn pot(id: &str, amount: i64, pot: &str, category: &str, notes: &str) -> Value {
+    tx(
+        id,
+        amount,
+        json!({"scheme":"uk_retail_pot","category":category,"notes":notes,"metadata":{"pot_id":pot}}),
+    )
+}
+
+#[test]
+fn card_pots_count_deposits_and_leave_out_the_repayments_they_fund() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path());
+    store
+        .save_settings(Settings {
+            joint_account: "acc_1".into(),
+            joint_pot: "pot_run".into(),
+            ..Settings::default()
+        })
+        .unwrap();
+    let history = [
+        // Listed before the withdrawal that identifies it.
+        payment("repay", -3500, "Partner"),
+        payment("gift", -900, "Partner"),
+        pot("food", -3000, "pot_amex", "groceries", "Big shop"),
+        pot("untagged", -500, "pot_amex", "savings", ""),
+        pot("release", 3500, "pot_amex", "savings", ""),
+        card("same", -3500, "Grocer", "groceries"),
+        pot("run", -7000, "pot_run", "groceries", ""),
+    ];
+    sync(&mut store, "joint", &history);
+    assert_eq!(spent(&store, "joint"), 3500 + 900 + 3500);
+    // Runs' own pots aren't offered, and can't be marked.
+    let choices = store.pot_choices().unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(
+        (choices[0].name.as_str(), choices[0].card),
+        ("Joint Amex", false)
+    );
+    assert!(matches!(
+        store.save_card_pots(&[("pot_run".into(), true)]),
+        Err(Error::Stale)
+    ));
+
+    let check = |store: &Store| {
+        for (name, counted, category) in [
+            ("repay", false, ""),
+            ("gift", true, "bills"),
+            ("food", true, "groceries"),
+            ("untagged", true, ""),
+            ("release", false, ""),
+            // A purchase isn't a repayment, even for the same amount.
+            ("same", true, "groceries"),
+            ("run", false, ""),
+        ] {
+            let row = named(store, name);
+            assert_eq!(
+                (row.counted, row.category.as_str()),
+                (counted, category),
+                "{name}"
+            );
+        }
+        assert_eq!(spent(store, "joint"), 900 + 3000 + 500 + 3500);
+    };
+    store.save_card_pots(&[("pot_amex".into(), true)]).unwrap();
+    check(&store);
+    sync(&mut store, "joint", &history);
+    check(&store);
+    let food = named(&store, "food");
+    assert_eq!(
+        (food.name.as_str(), food.note()),
+        ("Joint Amex", "Big shop")
+    );
+
+    // Individual edits survive, and unticking restores the rest.
+    edit(&mut store, "untagged", true, "shopping", false);
+    store.save_card_pots(&[("pot_amex".into(), false)]).unwrap();
+    assert_eq!(named(&store, "untagged").category, "shopping");
+    assert!(named(&store, "repay").counted);
+    assert!(!named(&store, "food").counted);
+}
+
+#[test]
+fn payments_to_an_imported_cards_number_are_repayments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path());
+    store
+        .import_csv(include_bytes!("fixtures/virgin-first.csv"), false)
+        .unwrap();
+    let last4 = store.transactions().unwrap()[0].card.clone();
+    let to = |id: &str, number: String| {
+        let mut value = payment(id, -5000, "My Name");
+        value["description"] = json!(number);
+        value
+    };
+    sync(
+        &mut store,
+        "personal",
+        &[
+            to("mine", format!("000000000000{last4}")),
+            to("reference", format!("INV {last4}")),
+            to("other", "9999999999999999".into()),
+        ],
+    );
+    assert_eq!(spent(&store, "personal"), 10000);
 }

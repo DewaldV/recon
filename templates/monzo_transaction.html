@@ -2,6 +2,7 @@
 {% block content %}
 <h1>{{ t.name }}</h1>
 <p>{{ t.date }} · <span class="amount{% if t.is_credit() %} credit{% endif %}">£{{ t.amount() }}</span> · Monzo {% if t.account == "joint" %}Joint{% else %}Personal{% endif %}{% if t.pending %} · pending{% endif %}</p>
+{% if !t.note().is_empty() %}<p>{{ t.note() }}</p>{% endif %}
 <p class="muted">{{ t.detail }}</p>
 <form method="post" action="/monzo/{{ t.id }}" class="panel">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ t.version }}"><input type="hidden" name="show" value="{% if t.counted %}counted{% else %}excluded{% endif %}"><input type="hidden" name="account" value="{{ t.account }}">

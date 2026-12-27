@@ -32,6 +32,8 @@ runs them and then 0012, which leaves only the current tables.
 | `merchants`, `aliases`, `rules` | Merchant defaults by normalized name, exact aliases to a merchant, and Personal/Joint rules per merchant and optional card. |
 | `categories` | Category names, unique by normalized name. |
 | `budgets`, `budget_amounts` | Start day and version per account, and category allowances. |
+| `bank_transactions`, `bank_payees`, `bank_syncs` | Monzo history for budgets, remembered payee choices and sync positions. Runs never read these. |
+| `bank_pots` | Monzo pots by ID, with account, name and whether deposits count as spending on another card. |
 | `settings` | One row: destinations and a version. |
 
 Invariants:

@@ -164,6 +164,16 @@ impl Monzo {
         self.list(account_id, since, true).await
     }
 
+    /// The account's pots, including closed ones.
+    pub async fn pots(&self, account_id: &str) -> std::result::Result<Vec<Value>, BankFailure> {
+        let fields = [("current_account_id", account_id.to_owned())];
+        let mut response = self.request(Method::GET, "/pots", &fields).await?;
+        match response["pots"].take() {
+            Value::Array(pots) => Ok(pots),
+            _ => Err(BankFailure::Uncertain),
+        }
+    }
+
     /// Every transaction on the account since a time, oldest first, without repeats.
     async fn list(
         &self,

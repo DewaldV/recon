@@ -241,6 +241,20 @@ Refines D034's matching and cancellation behaviour:
 - Syncing is manual and uses the in-memory connection (D035). The first sync starts
   at the earliest card transaction; later ones re-read 30 days before the last sync.
 
+### D038 — Pots for cards Recon doesn't import (agreed, 2026-12-27)
+
+Refines D037, which left out every pot transfer and counted the repayments instead:
+
+- A pot can be marked as a card pot in Settings. Deposits into it are the spending,
+  on the day the money is moved, categorised by Monzo's tag. "Savings" is Monzo's
+  default for pot transfers, so it means untagged. The pots runs use can't be marked.
+- Payments that repay a card don't count. They are recognised by an imported card's
+  number as the reference, or by a same-day withdrawal of the same amount from a card
+  pot, not by payee: other payments to the same person still count.
+- Withdrawals never reduce spending. Money put in a card pot by mistake and taken out
+  again needs a manual **Don't count**.
+- Pot names and transaction notes are saved on sync. Migration 0016.
+
 ## Remaining open decisions
 
 - Merchant pattern/rule language and historical suggestion thresholds.

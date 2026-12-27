@@ -35,6 +35,9 @@ pub struct Entry {
     pub pending: bool,
     pub counted: bool,
     pub monzo_category: String,
+    /// The pot money moved to or from; empty for other payments.
+    pub pot_id: String,
+    pub notes: String,
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -74,7 +77,13 @@ impl Entry {
             merchant.as_str().unwrap_or(""),
         ]);
         let scheme = text(value, "scheme");
-        let pot = !text(&value["metadata"], "pot_id").is_empty() || scheme.contains("pot");
+        let pot_id = match text(&value["metadata"], "pot_id") {
+            "" if !scheme.contains("pot") => "",
+            "" if valid_id(detail, "pot_") => detail,
+            "" => "unknown",
+            id => id,
+        };
+        let pot = !pot_id.is_empty();
         let card = !pot
             && (scheme.contains("mastercard") || (scheme.is_empty() && !merchant_id.is_empty()));
         // Bank transfers get a new anonymous user ID each time; use the name instead.
@@ -109,9 +118,11 @@ impl Entry {
             payee: format!("{direction}:{identity}"),
             pending: card && text(value, "settled").is_empty(),
             // Money out counts, and so do card refunds. Pots, card repayments and other
-            // money in don't.
+            // money in don't. `classify` makes the exceptions that need saved data.
             counted: !pot && !repayment && (amount < 0 || (card && value["is_load"] != true)),
             monzo_category: text(value, "category").into(),
+            pot_id: pot_id.into(),
+            notes: text(value, "notes").into(),
         }))
     }
 }
@@ -129,9 +140,18 @@ pub struct BankRow {
     pub category: String,
     pub version: i64,
     pub monzo_category: String,
+    pub notes: String,
 }
 
 impl BankRow {
+    /// The note, when it says more than the name and description already do.
+    pub fn note(&self) -> &str {
+        if self.notes == self.name || self.notes == self.detail {
+            ""
+        } else {
+            &self.notes
+        }
+    }
     pub fn amount(&self) -> String {
         money(self.amount_pence)
     }
@@ -143,7 +163,7 @@ impl BankRow {
     }
 }
 
-const SELECT: &str = "SELECT id,account,date,amount_pence,name,detail,pending,counted,coalesce(category,''),version,monzo_category FROM bank_transactions";
+const SELECT: &str = "SELECT id,account,date,amount_pence,name,detail,pending,counted,coalesce(category,''),version,monzo_category,notes FROM bank_transactions";
 
 fn map(r: &Row<'_>) -> rusqlite::Result<BankRow> {
     Ok(BankRow {
@@ -158,6 +178,7 @@ fn map(r: &Row<'_>) -> rusqlite::Result<BankRow> {
         category: r.get(8)?,
         version: r.get(9)?,
         monzo_category: r.get(10)?,
+        notes: r.get(11)?,
     })
 }
 
@@ -177,6 +198,44 @@ impl Coverage {
             .format("%Y-%m-%d %H:%M")
             .to_string()
     }
+}
+
+/// A Monzo pot, as listed by Monzo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pot {
+    pub pot_id: String,
+    pub name: String,
+}
+
+impl Pot {
+    pub fn parse(value: &Value) -> Result<Self> {
+        let pot_id = text(value, "id");
+        if !valid_id(pot_id, "pot_") {
+            return Err(Error::Invalid(
+                "Monzo returned an unexpected pot. Nothing was saved.".into(),
+            ));
+        }
+        Ok(Self {
+            pot_id: pot_id.into(),
+            name: text(value, "name").into(),
+        })
+    }
+}
+
+/// A pot that can be marked as saving up for a card Recon doesn't import.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PotChoice {
+    pub pot_id: String,
+    pub account: String,
+    pub name: String,
+    pub card: bool,
+}
+
+/// Everything read from Monzo for one account.
+pub struct Download {
+    pub plan: SyncPlan,
+    pub entries: Vec<Entry>,
+    pub pots: Vec<Pot>,
 }
 
 /// One account to download, and from when.
@@ -250,8 +309,52 @@ pub struct BankEdit {
     pub remember: bool,
 }
 
-/// Whether an unedited entry counts, and its category: a remembered payee wins,
-/// then the merchant default, then an existing category matching Monzo's.
+/// The pots runs deposit into. Their purchases are imported, so they never count here.
+const RUN_POTS: &str = "SELECT personal_pot FROM settings UNION SELECT joint_pot FROM settings";
+
+/// An existing category matching Monzo's. Never creates one.
+fn matching_category(db: &Connection, monzo: &str) -> Result<Option<String>> {
+    let key = normalize(monzo);
+    // Monzo says "holidays"; accept the singular too.
+    Ok(db
+        .query_row(
+            "SELECT name FROM categories WHERE normalized IN (?1,?2) ORDER BY normalized=?1 DESC LIMIT 1",
+            [key.as_str(), key.strip_suffix('s').unwrap_or(&key)],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Whether a payment pays off a card whose purchases are counted elsewhere: it is sent
+/// to an imported card's number, or a card's pot released the same amount that day.
+fn repays_card(db: &Connection, account: &str, entry: &Entry) -> Result<bool> {
+    if entry.amount_pence <= 0 || entry.payee.starts_with("out:merchant:") {
+        return Ok(false);
+    }
+    let number: String = entry.detail.split_whitespace().collect();
+    if (15..=19).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit()) {
+        let known: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM transactions WHERE card=?1)",
+            [&number[number.len() - 4..]],
+            |r| r.get(0),
+        )?;
+        if known {
+            return Ok(true);
+        }
+    }
+    Ok(db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM bank_transactions
+             WHERE account=?1 AND date=?2 AND amount_pence=?3 AND pot_id!=''
+             AND (pot_id IN ({RUN_POTS}) OR pot_id IN (SELECT pot_id FROM bank_pots WHERE card=1)))"
+        ),
+        params![account, entry.date, -entry.amount_pence],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether an unedited entry counts, and its category: a remembered payee wins, then
+/// card pots and repayments, then the merchant default, then a match for Monzo's category.
 fn classify(db: &Connection, account: &str, entry: &Entry) -> Result<(bool, Option<String>)> {
     if let Some(saved) = db
         .query_row(
@@ -263,7 +366,25 @@ fn classify(db: &Connection, account: &str, entry: &Entry) -> Result<(bool, Opti
     {
         return Ok(saved);
     }
-    if !entry.counted {
+    if !entry.pot_id.is_empty() {
+        let card: bool = db.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM bank_pots WHERE pot_id=?1 AND card=1 AND pot_id NOT IN ({RUN_POTS}))"
+            ),
+            [&entry.pot_id],
+            |r| r.get(0),
+        )?;
+        if !card || entry.amount_pence <= 0 {
+            return Ok((false, None));
+        }
+        // Monzo tags every pot transfer "savings" until someone changes it.
+        let category = match entry.monzo_category.as_str() {
+            "savings" => None,
+            tag => matching_category(db, tag)?,
+        };
+        return Ok((true, category));
+    }
+    if !entry.counted || repays_card(db, account, entry)? {
         return Ok((false, None));
     }
     for name in [&entry.name, &entry.detail] {
@@ -271,16 +392,50 @@ fn classify(db: &Connection, account: &str, entry: &Entry) -> Result<(bool, Opti
             return Ok((true, Some(category)));
         }
     }
-    let key = normalize(&entry.monzo_category);
-    // Monzo says "holidays"; accept the singular too. Never creates a category.
-    let category = db
-        .query_row(
-            "SELECT name FROM categories WHERE normalized IN (?1,?2) ORDER BY normalized=?1 DESC LIMIT 1",
-            [key.as_str(), key.strip_suffix('s').unwrap_or(&key)],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok((true, category))
+    Ok((true, matching_category(db, &entry.monzo_category)?))
+}
+
+/// Recheck whether stored money out counts, after the pots or cards it depends on
+/// change. Edited rows, and rows whose treatment is unchanged, are left alone.
+pub(crate) fn reclassify(db: &Connection) -> Result<()> {
+    let rows: Vec<(i64, String, bool, Entry)> = db
+        .prepare(
+            "SELECT id,account,counted,monzo_id,date,amount_pence,name,detail,payee,pending,monzo_category,pot_id,notes
+             FROM bank_transactions WHERE edited=0 AND amount_pence>0",
+        )?
+        .query_map([], |r| {
+            let (name, pot_id): (String, String) = (r.get(6)?, r.get(11)?);
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                Entry {
+                    monzo_id: r.get(3)?,
+                    date: r.get(4)?,
+                    amount_pence: r.get(5)?,
+                    detail: r.get(7)?,
+                    payee: r.get(8)?,
+                    pending: r.get(9)?,
+                    // As `Entry::parse` decides for money out.
+                    counted: pot_id.is_empty() && normalize(&name) != CARD_PROVIDER,
+                    monzo_category: r.get(10)?,
+                    notes: r.get(12)?,
+                    name,
+                    pot_id,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, account, was_counted, entry) in rows {
+        let (counted, category) = classify(db, &account, &entry)?;
+        if counted != was_counted {
+            db.execute(
+                "UPDATE bank_transactions SET counted=?2,category=?3,version=version+1 WHERE id=?1",
+                params![id, counted, category],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 impl Store {
@@ -344,14 +499,17 @@ impl Store {
     }
 
     /// Save every account's download together. Returns how many entries are new.
-    pub fn save_sync(
-        &mut self,
-        downloads: &[(SyncPlan, Vec<Entry>)],
-        started: DateTime<Utc>,
-    ) -> Result<usize> {
+    pub fn save_sync(&mut self, downloads: &[Download], started: DateTime<Utc>) -> Result<usize> {
         self.atomic(|s| {
             let mut added = 0;
-            for (plan, entries) in downloads {
+            for Download { plan, entries, pots } in downloads {
+                for pot in pots {
+                    s.db.execute(
+                        "INSERT INTO bank_pots(pot_id,account,name) VALUES(?1,?2,?3)
+                         ON CONFLICT(pot_id) DO UPDATE SET account=excluded.account,name=excluded.name",
+                        params![pot.pot_id, plan.account, pot.name],
+                    )?;
+                }
                 let since = plan.since.with_timezone(&Local).date_naive().to_string();
                 let listed: BTreeSet<&str> = entries.iter().map(|e| e.monzo_id.as_str()).collect();
                 // A payment that was declined, reversed or dropped is no longer listed.
@@ -376,17 +534,17 @@ impl Store {
                     )?;
                     added += usize::from(!known);
                     s.db.execute(
-                        "INSERT INTO bank_transactions(monzo_id,account,date,amount_pence,name,detail,payee,pending,counted,category,monzo_category)
-                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                        "INSERT INTO bank_transactions(monzo_id,account,date,amount_pence,name,detail,payee,pending,counted,category,monzo_category,pot_id,notes)
+                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
                          ON CONFLICT(monzo_id) DO UPDATE SET
                            date=excluded.date,amount_pence=excluded.amount_pence,name=excluded.name,
                            detail=excluded.detail,payee=excluded.payee,pending=excluded.pending,
-                           monzo_category=excluded.monzo_category,
+                           monzo_category=excluded.monzo_category,pot_id=excluded.pot_id,notes=excluded.notes,
                            counted=CASE WHEN edited=1 THEN counted ELSE excluded.counted END,
                            category=CASE WHEN edited=1 THEN category ELSE excluded.category END",
                         params![
                             e.monzo_id, plan.account, e.date, e.amount_pence, e.name, e.detail,
-                            e.payee, e.pending, counted, category, e.monzo_category
+                            e.payee, e.pending, counted, category, e.monzo_category, e.pot_id, e.notes
                         ],
                     )?;
                 }
@@ -399,7 +557,51 @@ impl Store {
                     params![plan.account, plan.monzo_account, since, started.to_rfc3339()],
                 )?;
             }
+            s.db.execute(
+                "UPDATE bank_transactions SET name=p.name FROM bank_pots p
+                 WHERE p.pot_id=bank_transactions.pot_id AND p.name!='' AND p.name!=bank_transactions.name",
+                [],
+            )?;
+            // A repayment can be listed before the pot withdrawal that identifies it.
+            reclassify(&s.db)?;
             Ok(added)
+        })
+    }
+
+    /// Pots that could be saving up for a card, leaving out the ones runs use.
+    pub fn pot_choices(&self) -> Result<Vec<PotChoice>> {
+        Ok(self
+            .db
+            .prepare(&format!(
+                "SELECT pot_id,account,name,card FROM bank_pots WHERE pot_id NOT IN ({RUN_POTS})
+                 ORDER BY account,name='',name COLLATE NOCASE,pot_id"
+            ))?
+            .query_map([], |r| {
+                Ok(PotChoice {
+                    pot_id: r.get(0)?,
+                    account: r.get(1)?,
+                    name: r.get(2)?,
+                    card: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Mark pots as card pots or not, and apply that to everything already downloaded.
+    pub fn save_card_pots(&mut self, choices: &[(String, bool)]) -> Result<()> {
+        self.atomic(|s| {
+            for (pot_id, card) in choices {
+                let changed = s.db.execute(
+                    &format!(
+                        "UPDATE bank_pots SET card=?2 WHERE pot_id=?1 AND pot_id NOT IN ({RUN_POTS})"
+                    ),
+                    params![pot_id, card],
+                )?;
+                if changed == 0 {
+                    return Err(Error::Stale);
+                }
+            }
+            reclassify(&s.db)
         })
     }
 
